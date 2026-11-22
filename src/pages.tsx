@@ -4,17 +4,21 @@ import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import {
   ArrowIcon,
   BookingSearchPanel,
+  DoorstepAddressField,
+  type DoorstepCoordinates,
   DROP_LOCATION_OPTIONS,
   FleetFilterControls,
   type FleetFilterValues,
   PICKUP_LOCATION_OPTIONS,
   PageIntro,
   Photo,
+  SAME_AS_PICKUP_VALUE,
   SectionHeading,
   TIME_SLOT_OPTIONS,
   TextLink,
   VehicleCard,
   formatLocalIsoDate,
+  isDoorstepLocation,
 } from "./components";
 import { EditorialCarousel } from "./EditorialCarousel";
 import { HeroServicesWidget } from "./HeroServicesWidget";
@@ -194,7 +198,20 @@ const featuredVehicles = featuredVehicleSlugs.map((slug) => {
   return vehicle;
 });
 
-const ITINERARY_KEYS = ["pickup", "drop", "from", "to", "pickupTime", "returnTime"] as const;
+const ITINERARY_KEYS = [
+  "pickup",
+  "drop",
+  "pickupAddress",
+  "dropAddress",
+  "pickupLat",
+  "pickupLng",
+  "dropLat",
+  "dropLng",
+  "from",
+  "to",
+  "pickupTime",
+  "returnTime",
+] as const;
 
 type PriceBounds = { minimum: number; maximum: number };
 
@@ -924,10 +941,32 @@ export function VehicleDetailsPage({ onOpenBooking: _onOpenBooking }: { onOpenBo
   const [dropLoc, setDropLoc] = useState(
     () => searchParams.get("drop") || DROP_LOCATION_OPTIONS[0].value
   );
+  const [pickupAddress, setPickupAddress] = useState(() => searchParams.get("pickupAddress") || "");
+  const [dropAddress, setDropAddress] = useState(() => searchParams.get("dropAddress") || "");
+  const [pickupCoords, setPickupCoords] = useState<DoorstepCoordinates>(() => {
+    const lat = Number(searchParams.get("pickupLat"));
+    const lng = Number(searchParams.get("pickupLng"));
+    return {
+      latitude: searchParams.get("pickupLat") && Number.isFinite(lat) ? lat : null,
+      longitude: searchParams.get("pickupLng") && Number.isFinite(lng) ? lng : null,
+    };
+  });
+  const [dropCoords, setDropCoords] = useState<DoorstepCoordinates>(() => {
+    const lat = Number(searchParams.get("dropLat"));
+    const lng = Number(searchParams.get("dropLng"));
+    return {
+      latitude: searchParams.get("dropLat") && Number.isFinite(lat) ? lat : null,
+      longitude: searchParams.get("dropLng") && Number.isFinite(lng) ? lng : null,
+    };
+  });
   const [pickupDate, setPickupDate] = useState(() => searchParams.get("from") || formatLocalIsoDate(1));
   const [pickupTime, setPickupTime] = useState(() => searchParams.get("pickupTime") || "10:00 AM");
   const [returnDate, setReturnDate] = useState(() => searchParams.get("to") || formatLocalIsoDate(3));
   const [returnTime, setReturnTime] = useState(() => searchParams.get("returnTime") || "10:00 AM");
+
+  const pickupIsDoorstep = isDoorstepLocation(pickupLoc);
+  const dropIsDoorstep = isDoorstepLocation(dropLoc);
+  const dropSameAsPickup = dropLoc === SAME_AS_PICKUP_VALUE;
 
   // Authoritative server quote & availability state
   const [quote, setQuote] = useState<ServerPricingQuote | null>(null);
@@ -945,7 +984,20 @@ export function VehicleDetailsPage({ onOpenBooking: _onOpenBooking }: { onOpenBo
   // Reset idempotency key whenever itinerary or customer details change
   useEffect(() => {
     idempotencyKeyRef.current = `dyd-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
-  }, [slug, customerName, customerEmail, customerPhone, pickupLoc, dropLoc, pickupDate, pickupTime, returnDate, returnTime]);
+  }, [
+    slug,
+    customerName,
+    customerEmail,
+    customerPhone,
+    pickupLoc,
+    dropLoc,
+    pickupAddress,
+    dropAddress,
+    pickupDate,
+    pickupTime,
+    returnDate,
+    returnTime,
+  ]);
 
   useEffect(() => {
     setActivePhotoIndex(0);
@@ -1082,6 +1134,22 @@ export function VehicleDetailsPage({ onOpenBooking: _onOpenBooking }: { onOpenBo
       return;
     }
 
+    const cleanPickupAddress = pickupAddress.trim();
+    const cleanDropAddress = dropSameAsPickup ? cleanPickupAddress : dropAddress.trim();
+
+    if (pickupIsDoorstep && cleanPickupAddress.length < 10) {
+      setSubmitError(
+        "Please enter a complete pickup doorstep address (house/building, street, locality, city, and PIN code)."
+      );
+      return;
+    }
+    if (dropIsDoorstep && cleanDropAddress.length < 10) {
+      setSubmitError(
+        "Please enter a complete drop doorstep address (house/building, street, locality, city, and PIN code)."
+      );
+      return;
+    }
+
     submittingRef.current = true;
     setIsSubmitting(true);
 
@@ -1093,6 +1161,26 @@ export function VehicleDetailsPage({ onOpenBooking: _onOpenBooking }: { onOpenBo
       vehicleSlug: vehicle.slug,
       pickupLocation: pickupLoc,
       dropLocation: dropLoc,
+      ...(pickupIsDoorstep
+        ? {
+            pickupAddress: cleanPickupAddress,
+            pickupLatitude: pickupCoords.latitude,
+            pickupLongitude: pickupCoords.longitude,
+          }
+        : {}),
+      ...(dropIsDoorstep
+        ? {
+            dropAddress: cleanDropAddress,
+            dropLatitude: dropCoords.latitude,
+            dropLongitude: dropCoords.longitude,
+          }
+        : dropSameAsPickup && pickupIsDoorstep
+          ? {
+              dropAddress: cleanPickupAddress,
+              dropLatitude: pickupCoords.latitude,
+              dropLongitude: pickupCoords.longitude,
+            }
+          : {}),
       pickupDate,
       returnDate,
       pickupTime,
@@ -1258,12 +1346,24 @@ export function VehicleDetailsPage({ onOpenBooking: _onOpenBooking }: { onOpenBo
                         {bookingSuccess.booking?.pickup_date} · {bookingSuccess.booking?.pickup_time}
                       </span>
                     </div>
+                    {bookingSuccess.booking?.pickup_address && (
+                      <div className="breakdown-row">
+                        <span>Pickup Address:</span>
+                        <span>{bookingSuccess.booking.pickup_address}</span>
+                      </div>
+                    )}
                     <div className="breakdown-row">
                       <span>Return:</span>
                       <span>
                         {bookingSuccess.booking?.return_date} · {bookingSuccess.booking?.return_time}
                       </span>
                     </div>
+                    {bookingSuccess.booking?.drop_address && (
+                      <div className="breakdown-row">
+                        <span>Drop Address:</span>
+                        <span>{bookingSuccess.booking.drop_address}</span>
+                      </div>
+                    )}
                     <div className="breakdown-row">
                       <span>Total Rental Charges:</span>
                       <strong>
@@ -1352,7 +1452,13 @@ export function VehicleDetailsPage({ onOpenBooking: _onOpenBooking }: { onOpenBo
 
                   <div className="form-field">
                     <label>Pickup Location in Lucknow</label>
-                    <select value={pickupLoc} onChange={(e) => setPickupLoc(e.target.value)}>
+                    <select
+                      value={pickupLoc}
+                      onChange={(e) => {
+                        setPickupLoc(e.target.value);
+                        setSubmitError(null);
+                      }}
+                    >
                       {PICKUP_LOCATION_OPTIONS.map((opt) => (
                         <option key={opt.value} value={opt.value}>
                           {opt.label}
@@ -1361,9 +1467,28 @@ export function VehicleDetailsPage({ onOpenBooking: _onOpenBooking }: { onOpenBo
                     </select>
                   </div>
 
+                  {pickupIsDoorstep && (
+                    <DoorstepAddressField
+                      id="booking-pickup-doorstep"
+                      label="Pickup Doorstep Address"
+                      onChange={(val) => {
+                        setPickupAddress(val);
+                        setSubmitError(null);
+                      }}
+                      onCoordinatesChange={setPickupCoords}
+                      value={pickupAddress}
+                    />
+                  )}
+
                   <div className="form-field">
                     <label>Drop Location</label>
-                    <select value={dropLoc} onChange={(e) => setDropLoc(e.target.value)}>
+                    <select
+                      value={dropLoc}
+                      onChange={(e) => {
+                        setDropLoc(e.target.value);
+                        setSubmitError(null);
+                      }}
+                    >
                       {DROP_LOCATION_OPTIONS.map((opt) => (
                         <option key={opt.value} value={opt.value}>
                           {opt.label}
@@ -1371,6 +1496,25 @@ export function VehicleDetailsPage({ onOpenBooking: _onOpenBooking }: { onOpenBo
                       ))}
                     </select>
                   </div>
+
+                  {dropIsDoorstep && (
+                    <DoorstepAddressField
+                      id="booking-drop-doorstep"
+                      label="Drop Doorstep Address"
+                      onChange={(val) => {
+                        setDropAddress(val);
+                        setSubmitError(null);
+                      }}
+                      onCoordinatesChange={setDropCoords}
+                      value={dropAddress}
+                    />
+                  )}
+
+                  {dropSameAsPickup && pickupIsDoorstep && pickupAddress.trim() && (
+                    <div className="doorstep-mirror-note" role="status">
+                      <strong>Drop Address (Same as Pickup):</strong> {pickupAddress.trim()}
+                    </div>
+                  )}
 
                   <div className="form-field-row">
                     <div className="form-field">

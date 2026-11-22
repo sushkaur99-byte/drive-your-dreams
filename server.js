@@ -14,6 +14,7 @@ import {
   getDefaultPricingConfig,
   intervalsOverlap,
   parseBookingWindow,
+  validateBookingLocations,
   validateCustomerDetails,
 } from "./server/pricing.js";
 import {
@@ -50,8 +51,16 @@ app.use(cors({ origin: true, credentials: true }));
 app.use(morgan("dev"));
 app.use(express.json({ limit: "2mb" }));
 
-// 1. Serve the React + Vite production build from dist
-app.use(express.static(path.join(__dirname, "dist")));
+// 1. Serve the React + Vite production build from dist (never cache index.html so rebuilds appear immediately)
+app.use(
+  express.static(path.join(__dirname, "dist"), {
+    setHeaders(res, filePath) {
+      if (filePath.endsWith(".html")) {
+        res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+      }
+    },
+  })
+);
 
 // 2. Also serve public directory as static asset fallback
 app.use(express.static(path.join(__dirname, "public")));
@@ -624,7 +633,9 @@ function buildWhatsAppUrl({ booking, pricing }) {
     `Phone: ${booking.customer_phone}`,
     `Vehicle: ${booking.vehicle_name}`,
     `Pickup: ${booking.pickup_location}`,
+    ...(booking.pickup_address ? [`Pickup Address: ${booking.pickup_address}`] : []),
     `Drop: ${booking.drop_location}`,
+    ...(booking.drop_address ? [`Drop Address: ${booking.drop_address}`] : []),
     `Pickup: ${booking.pickup_date} at ${booking.pickup_time}`,
     `Return: ${booking.return_date} at ${booking.return_time}`,
     `Duration: ${pricing.rentalDays} day(s) (${pricing.totalHours} hrs)`,
@@ -1087,6 +1098,81 @@ app.get("/api/auth/my-bookings", async (req, res) => {
   res.json({ bookings: mine });
 });
 
+// GET /api/locations/reverse-geocode (Free OpenStreetMap Nominatim proxy — no API key required)
+app.get("/api/locations/reverse-geocode", async (req, res) => {
+  const lat = Number(req.query.lat);
+  const lon = Number(req.query.lon ?? req.query.lng);
+
+  if (!Number.isFinite(lat) || !Number.isFinite(lon) || lat < -90 || lat > 90 || lon < -180 || lon > 180) {
+    return res.status(400).json({ error: "Valid latitude and longitude coordinates are required." });
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 7500);
+
+  try {
+    const nominatimUrl =
+      `https://nominatim.openstreetmap.org/reverse?format=jsonv2` +
+      `&lat=${encodeURIComponent(lat.toFixed(6))}` +
+      `&lon=${encodeURIComponent(lon.toFixed(6))}` +
+      `&addressdetails=1&zoom=18`;
+
+    const response = await fetch(nominatimUrl, {
+      signal: controller.signal,
+      headers: {
+        Accept: "application/json",
+        "Accept-Language": "en",
+        "User-Agent": "DriveYourDreams-Lucknow/1.0 (concierge@driveyourdreams.in)",
+      },
+    });
+
+    if (!response.ok) {
+      return res.status(502).json({
+        error: "Unable to resolve a street address for your location right now. Please enter your address manually.",
+      });
+    }
+
+    const data = await response.json();
+    const addr = data?.address || {};
+    const primaryParts = [
+      [addr.house_number, addr.building || addr.amenity || addr.hotel || addr.tourism].filter(Boolean).join(" ").trim(),
+      addr.road || addr.pedestrian || addr.residential,
+      addr.neighbourhood || addr.suburb || addr.quarter || addr.city_district,
+      addr.city || addr.town || addr.village || addr.state_district,
+      addr.state,
+      addr.postcode,
+    ].filter((part) => Boolean(part && String(part).trim()));
+
+    const deduped = [];
+    for (const part of primaryParts) {
+      const clean = String(part).trim();
+      if (!deduped.some((existing) => existing.toLowerCase() === clean.toLowerCase())) {
+        deduped.push(clean);
+      }
+    }
+
+    const formattedAddress = deduped.length >= 2 ? deduped.join(", ") : String(data?.display_name || "").trim();
+    if (!formattedAddress) {
+      return res.status(404).json({
+        error: "Could not find a readable street address at your coordinates. Please enter your address manually.",
+      });
+    }
+
+    res.json({
+      address: formattedAddress,
+      latitude: Math.round(lat * 1e6) / 1e6,
+      longitude: Math.round(lon * 1e6) / 1e6,
+    });
+  } catch (err) {
+    console.warn("[GET /api/locations/reverse-geocode]", err?.name || err?.message);
+    res.status(504).json({
+      error: "Location lookup timed out. Please enter your doorstep address manually.",
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+});
+
 // GET /api/pricing/config (Public read-only pricing policy)
 app.get("/api/pricing/config", async (req, res) => {
   const config = await getPricingConfig();
@@ -1445,6 +1531,12 @@ app.post("/api/bookings", async (req, res) => {
       vehicleId, // Backwards compatibility if older client sends slug in vehicleId
       pickupLocation,
       dropLocation,
+      pickupAddress,
+      dropAddress,
+      pickupLatitude,
+      pickupLongitude,
+      dropLatitude,
+      dropLongitude,
       pickupDate,
       returnDate,
       pickupTime = "10:00 AM",
@@ -1457,20 +1549,36 @@ app.post("/api/bookings", async (req, res) => {
       return res.status(400).json({ error: customerCheck.error });
     }
 
-    // 2. Validate locations & vehicle identifier
+    // 2. Validate vehicle identifier, locations & required doorstep addresses on server
     const resolvedSlug = String(vehicleSlug || vehicleId || "").trim();
-    const cleanPickupLocation = String(pickupLocation || "").trim();
-    const cleanDropLocation = String(dropLocation || "").trim() || cleanPickupLocation;
-
     if (!resolvedSlug) {
       return res.status(400).json({ error: "Please select a vehicle to book." });
     }
-    if (cleanPickupLocation.length < 2 || cleanPickupLocation.length > 255) {
-      return res.status(400).json({ error: "Please select a valid pickup location." });
+
+    const locationCheck = validateBookingLocations({
+      pickupLocation,
+      dropLocation,
+      pickupAddress,
+      dropAddress,
+      pickupLatitude,
+      pickupLongitude,
+      dropLatitude,
+      dropLongitude,
+    });
+    if (!locationCheck.valid) {
+      return res.status(400).json({ error: locationCheck.error });
     }
-    if (cleanDropLocation.length < 2 || cleanDropLocation.length > 255) {
-      return res.status(400).json({ error: "Please select a valid drop location." });
-    }
+
+    const {
+      pickupLocation: cleanPickupLocation,
+      dropLocation: cleanDropLocation,
+      pickupAddress: cleanPickupAddress,
+      dropAddress: cleanDropAddress,
+      pickupLatitude: cleanPickupLat,
+      pickupLongitude: cleanPickupLng,
+      dropLatitude: cleanDropLat,
+      dropLongitude: cleanDropLng,
+    } = locationCheck;
 
     // 3. Validate booking date/time window on server
     const config = await getPricingConfig();
@@ -1560,6 +1668,8 @@ app.post("/api/bookings", async (req, res) => {
           vehicle_name: vehicleDisplayName,
           pickup_location: cleanPickupLocation,
           drop_location: cleanDropLocation,
+          pickup_address: cleanPickupAddress,
+          drop_address: cleanDropAddress,
           pickup_date: window.pickupDate,
           return_date: window.returnDate,
           pickup_time: window.pickupTime,
@@ -1572,13 +1682,15 @@ app.post("/api/bookings", async (req, res) => {
             booking_reference, customer_id, vehicle_id, vehicle_slug,
             customer_name, customer_email, customer_phone, vehicle_name,
             pickup_location, drop_location,
+            pickup_address, drop_address,
+            pickup_latitude, pickup_longitude, drop_latitude, drop_longitude,
             pickup_date, return_date, pickup_time, return_time, pickup_at, return_at,
             rental_days, included_km, estimated_rental, extra_km_rate,
             base_rental, additional_charges, tax_rate_percent, tax_amount, total_rental_payable,
             security_deposit_amount, security_deposit_note, pricing_breakdown,
             whatsapp_message, status, payment_status
           ) VALUES (
-            $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,'confirmed','pending_offline'
+            $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,'confirmed','pending_offline'
           ) RETURNING *`,
           [
             bookingReference,
@@ -1591,6 +1703,12 @@ app.post("/api/bookings", async (req, res) => {
             vehicleDisplayName,
             cleanPickupLocation,
             cleanDropLocation,
+            cleanPickupAddress,
+            cleanDropAddress,
+            cleanPickupLat,
+            cleanPickupLng,
+            cleanDropLat,
+            cleanDropLng,
             window.pickupDate,
             window.returnDate,
             window.pickupSqlTime,
@@ -1713,6 +1831,12 @@ app.post("/api/bookings", async (req, res) => {
         vehicle_name: vehicleDisplayName,
         pickup_location: cleanPickupLocation,
         drop_location: cleanDropLocation,
+        pickup_address: cleanPickupAddress,
+        drop_address: cleanDropAddress,
+        pickup_latitude: cleanPickupLat,
+        pickup_longitude: cleanPickupLng,
+        drop_latitude: cleanDropLat,
+        drop_longitude: cleanDropLng,
         pickup_date: window.pickupDate,
         return_date: window.returnDate,
         pickup_time: window.pickupTime,
@@ -1786,6 +1910,7 @@ app.get("/api/bookings/:reference", async (req, res) => {
     try {
       const result = await pool.query(
         `SELECT booking_reference, vehicle_slug, vehicle_name, pickup_location, drop_location,
+                pickup_address, drop_address,
                 pickup_date, return_date, pickup_time, return_time, pickup_at, return_at,
                 rental_days, included_km, extra_km_rate, base_rental, additional_charges,
                 tax_rate_percent, tax_amount, total_rental_payable, estimated_rental,
@@ -1815,6 +1940,8 @@ app.get("/api/bookings/:reference", async (req, res) => {
       vehicle_name: booking.vehicle_name,
       pickup_location: booking.pickup_location,
       drop_location: booking.drop_location,
+      pickup_address: booking.pickup_address || null,
+      drop_address: booking.drop_address || null,
       pickup_date: booking.pickup_date,
       return_date: booking.return_date,
       pickup_time: booking.pickup_time,
@@ -1878,7 +2005,8 @@ app.get("/api/bookings", async (req, res) => {
       const result = await pool.query(
         `SELECT id, booking_reference, customer_id, vehicle_id, vehicle_slug,
                 customer_name, customer_email, customer_phone, vehicle_name,
-                pickup_location, drop_location, pickup_date, return_date,
+                pickup_location, drop_location, pickup_address, drop_address,
+                pickup_date, return_date,
                 pickup_time, return_time, pickup_at, return_at,
                 rental_days, included_km, estimated_rental, extra_km_rate,
                 base_rental, additional_charges, tax_rate_percent, tax_amount,
@@ -2128,6 +2256,7 @@ app.all("/api/*", (req, res) => {
 
 // React Single Page Application (SPA) client-side routing fallback
 app.get("*", (req, res) => {
+  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
   res.sendFile(path.join(__dirname, "dist", "index.html"));
 });
 

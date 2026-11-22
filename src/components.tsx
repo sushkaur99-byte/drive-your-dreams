@@ -38,6 +38,8 @@ import {
   ArrowRight,
   Filter,
   LayoutDashboard,
+  LocateFixed,
+  Loader2,
 } from "lucide-react";
 
 export function ArrowIcon({ diagonal = false }: { diagonal?: boolean }) {
@@ -838,21 +840,171 @@ export function FleetFilterControls({
   );
 }
 
+export const DOORSTEP_LOCATION_VALUE = "Doorstep Delivery (Hotel / Residence)";
+export const SAME_AS_PICKUP_VALUE = "Same as Pickup Location";
+
+export function isDoorstepLocation(value: string): boolean {
+  const normalized = value.trim().toLowerCase();
+  return normalized === DOORSTEP_LOCATION_VALUE.toLowerCase() || normalized.includes("doorstep delivery");
+}
+
 export const PICKUP_LOCATION_OPTIONS = [
   { value: "CCS International Airport (Amausi), Lucknow", label: "CCS International Airport (Amausi)" },
   { value: "Hazratganj Downtown, Lucknow", label: "Hazratganj Downtown" },
   { value: "Gomti Nagar, Lucknow", label: "Gomti Nagar & Shaheed Path" },
   { value: "Charbagh Railway Station, Lucknow", label: "Charbagh Railway Station" },
-  { value: "Doorstep Delivery (Hotel / Residence)", label: "Doorstep Delivery (Hotel / Home)" },
+  { value: DOORSTEP_LOCATION_VALUE, label: "Doorstep Delivery (Hotel / Home)" },
 ] as const;
 
 export const DROP_LOCATION_OPTIONS = [
-  { value: "Same as Pickup Location", label: "Same as Pickup Location" },
+  { value: SAME_AS_PICKUP_VALUE, label: "Same as Pickup Location" },
   { value: "CCS International Airport (Amausi), Lucknow", label: "CCS Airport (Amausi)" },
   { value: "Hazratganj Downtown, Lucknow", label: "Hazratganj Downtown" },
   { value: "Gomti Nagar, Lucknow", label: "Gomti Nagar" },
   { value: "Ayodhya Dham Outstation Drop", label: "Ayodhya Dham Outstation Drop" },
+  { value: DOORSTEP_LOCATION_VALUE, label: "Doorstep Delivery (Hotel / Home)" },
 ] as const;
+
+export type DoorstepCoordinates = {
+  latitude: number | null;
+  longitude: number | null;
+};
+
+export function DoorstepAddressField({
+  id,
+  label,
+  value,
+  onChange,
+  onCoordinatesChange,
+  placeholder = "House / Flat / Hotel name, Street, Locality, Lucknow, PIN code",
+  required = true,
+}: {
+  id: string;
+  label: string;
+  value: string;
+  onChange: (nextAddress: string) => void;
+  onCoordinatesChange?: (coords: DoorstepCoordinates) => void;
+  placeholder?: string;
+  required?: boolean;
+}) {
+  const [locating, setLocating] = useState(false);
+  const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [statusTone, setStatusTone] = useState<"info" | "success" | "error">("info");
+
+  function handleUseCurrentLocation() {
+    if (locating) return;
+
+    if (typeof navigator === "undefined" || !("geolocation" in navigator)) {
+      setStatusTone("error");
+      setStatusMessage("Location detection is not supported by this browser. Please enter your address manually.");
+      return;
+    }
+
+    setLocating(true);
+    setStatusTone("info");
+    setStatusMessage("Detecting your current location...");
+
+    navigator.geolocation.getCurrentPosition(
+      async (position) => {
+        const lat = position.coords.latitude;
+        const lng = position.coords.longitude;
+        try {
+          const res = await fetch(
+            `/api/locations/reverse-geocode?lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lng)}`
+          );
+          const data = await res.json().catch(() => null);
+          if (!res.ok || !data?.address) {
+            setStatusTone("error");
+            setStatusMessage(
+              data?.error || "Could not convert your location into a street address. Please enter your address manually."
+            );
+            onCoordinatesChange?.({ latitude: null, longitude: null });
+            return;
+          }
+          onChange(String(data.address));
+          onCoordinatesChange?.({
+            latitude: typeof data.latitude === "number" ? data.latitude : lat,
+            longitude: typeof data.longitude === "number" ? data.longitude : lng,
+          });
+          setStatusTone("success");
+          setStatusMessage("Current location detected. You can edit the address below if needed.");
+        } catch {
+          setStatusTone("error");
+          setStatusMessage("Unable to reach location lookup service. Please enter your address manually.");
+          onCoordinatesChange?.({ latitude: null, longitude: null });
+        } finally {
+          setLocating(false);
+        }
+      },
+      (geoError) => {
+        setLocating(false);
+        onCoordinatesChange?.({ latitude: null, longitude: null });
+        setStatusTone("error");
+        if (geoError.code === 1) {
+          setStatusMessage("Location permission was denied. Please allow location access or type your address manually.");
+        } else if (geoError.code === 2) {
+          setStatusMessage("Your current location is unavailable right now. Please enter your address manually.");
+        } else if (geoError.code === 3) {
+          setStatusMessage("Location request timed out. Please try again or enter your address manually.");
+        } else {
+          setStatusMessage("Unable to detect your location. Please enter your address manually.");
+        }
+      },
+      {
+        enableHighAccuracy: true,
+        timeout: 10000,
+        maximumAge: 0,
+      }
+    );
+  }
+
+  return (
+    <div className="doorstep-address-box">
+      <div className="doorstep-address-header">
+        <label className="doorstep-address-label" htmlFor={id}>
+          <MapPin size={14} className="field-icon" /> {label}
+        </label>
+        <button
+          className="doorstep-locate-btn"
+          disabled={locating}
+          onClick={handleUseCurrentLocation}
+          type="button"
+        >
+          {locating ? (
+            <>
+              <Loader2 size={13} className="heritage-spin" /> Locating...
+            </>
+          ) : (
+            <>
+              <LocateFixed size={13} /> Use My Current Location
+            </>
+          )}
+        </button>
+      </div>
+      <textarea
+        className="doorstep-address-input"
+        id={id}
+        maxLength={500}
+        onChange={(e) => {
+          onChange(e.target.value);
+          if (statusTone === "error") setStatusMessage(null);
+        }}
+        placeholder={placeholder}
+        required={required}
+        rows={2}
+        value={value}
+      />
+      {statusMessage && (
+        <p
+          className={`doorstep-status doorstep-status--${statusTone}`}
+          role={statusTone === "error" ? "alert" : "status"}
+        >
+          {statusMessage}
+        </p>
+      )}
+    </div>
+  );
+}
 
 export const TIME_SLOT_OPTIONS = [
   "08:00 AM",
@@ -878,11 +1030,19 @@ export function BookingSearchPanel({ onOpenBooking }: { onOpenBooking?: () => vo
   const todayIso = formatLocalIsoDate(0);
   const [pickupLocation, setPickupLocation] = useState<string>(PICKUP_LOCATION_OPTIONS[0].value);
   const [dropLocation, setDropLocation] = useState<string>(DROP_LOCATION_OPTIONS[0].value);
+  const [pickupAddress, setPickupAddress] = useState("");
+  const [dropAddress, setDropAddress] = useState("");
+  const [pickupCoords, setPickupCoords] = useState<DoorstepCoordinates>({ latitude: null, longitude: null });
+  const [dropCoords, setDropCoords] = useState<DoorstepCoordinates>({ latitude: null, longitude: null });
   const [pickupDate, setPickupDate] = useState(() => formatLocalIsoDate(1));
   const [pickupTime, setPickupTime] = useState("10:00 AM");
   const [returnDate, setReturnDate] = useState(() => formatLocalIsoDate(3));
   const [returnTime, setReturnTime] = useState("10:00 AM");
   const [searchError, setSearchError] = useState<string | null>(null);
+
+  const pickupIsDoorstep = isDoorstepLocation(pickupLocation);
+  const dropIsDoorstep = isDoorstepLocation(dropLocation);
+  const dropSameAsPickup = dropLocation === SAME_AS_PICKUP_VALUE;
 
   function handlePickupDateChange(nextDate: string) {
     setPickupDate(nextDate);
@@ -936,6 +1096,15 @@ export function BookingSearchPanel({ onOpenBooking }: { onOpenBooking?: () => vo
       }
     }
 
+    if (pickupIsDoorstep && pickupAddress.trim().length < 10) {
+      setSearchError("Please enter your complete pickup doorstep address (house/building, street, locality, city, and PIN code).");
+      return;
+    }
+    if (dropIsDoorstep && dropAddress.trim().length < 10) {
+      setSearchError("Please enter your complete drop doorstep address (house/building, street, locality, city, and PIN code).");
+      return;
+    }
+
     const params = new URLSearchParams({
       pickup: pickupLocation,
       drop: dropLocation,
@@ -944,6 +1113,26 @@ export function BookingSearchPanel({ onOpenBooking }: { onOpenBooking?: () => vo
       pickupTime,
       returnTime,
     });
+    if (pickupIsDoorstep && pickupAddress.trim()) {
+      params.set("pickupAddress", pickupAddress.trim());
+      if (pickupCoords.latitude != null && pickupCoords.longitude != null) {
+        params.set("pickupLat", String(pickupCoords.latitude));
+        params.set("pickupLng", String(pickupCoords.longitude));
+      }
+    }
+    if (dropIsDoorstep && dropAddress.trim()) {
+      params.set("dropAddress", dropAddress.trim());
+      if (dropCoords.latitude != null && dropCoords.longitude != null) {
+        params.set("dropLat", String(dropCoords.latitude));
+        params.set("dropLng", String(dropCoords.longitude));
+      }
+    } else if (dropSameAsPickup && pickupIsDoorstep && pickupAddress.trim()) {
+      params.set("dropAddress", pickupAddress.trim());
+      if (pickupCoords.latitude != null && pickupCoords.longitude != null) {
+        params.set("dropLat", String(pickupCoords.latitude));
+        params.set("dropLng", String(pickupCoords.longitude));
+      }
+    }
     navigate(`/fleet?${params.toString()}`);
   }
 
@@ -1088,6 +1277,40 @@ export function BookingSearchPanel({ onOpenBooking }: { onOpenBooking?: () => vo
           >
             <Search size={18} /> Search Available Cars
           </motion.button>
+
+          {(pickupIsDoorstep || dropIsDoorstep) && (
+            <div className="booking-doorstep-row">
+              {pickupIsDoorstep && (
+                <DoorstepAddressField
+                  id="search-pickup-doorstep"
+                  label="Pickup Doorstep Address"
+                  onChange={(val) => {
+                    setPickupAddress(val);
+                    setSearchError(null);
+                  }}
+                  onCoordinatesChange={setPickupCoords}
+                  value={pickupAddress}
+                />
+              )}
+              {dropIsDoorstep && (
+                <DoorstepAddressField
+                  id="search-drop-doorstep"
+                  label="Drop Doorstep Address"
+                  onChange={(val) => {
+                    setDropAddress(val);
+                    setSearchError(null);
+                  }}
+                  onCoordinatesChange={setDropCoords}
+                  value={dropAddress}
+                />
+              )}
+              {dropSameAsPickup && pickupIsDoorstep && pickupAddress.trim() && (
+                <div className="doorstep-mirror-note" role="status">
+                  <strong>Drop Address (Same as Pickup):</strong> {pickupAddress.trim()}
+                </div>
+              )}
+            </div>
+          )}
         </motion.form>
         {searchError && (
           <p className="booking-inline-error" role="alert">

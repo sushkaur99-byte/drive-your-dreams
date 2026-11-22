@@ -286,6 +286,132 @@ export function validateCustomerDetails({ customerName, customerEmail, customerP
   return { valid: true, name, email, phone };
 }
 
+export const DOORSTEP_LOCATION_VALUE = "Doorstep Delivery (Hotel / Residence)";
+export const SAME_AS_PICKUP_VALUE = "Same as Pickup Location";
+
+export function isDoorstepLocation(location = "") {
+  const normalized = String(location || "").trim().toLowerCase();
+  return normalized === DOORSTEP_LOCATION_VALUE.toLowerCase() || normalized.includes("doorstep delivery");
+}
+
+function parseOptionalCoordinate(value, min, max, label) {
+  if (value === undefined || value === null || value === "") {
+    return { valid: true, value: null };
+  }
+  const num = Number(value);
+  if (!Number.isFinite(num) || num < min || num > max) {
+    return { valid: false, error: `Invalid ${label} coordinate.` };
+  }
+  return { valid: true, value: Math.round(num * 1e6) / 1e6 };
+}
+
+function validateDoorstepAddressText(raw, kind) {
+  const cleaned = String(raw || "").replace(/\s+/g, " ").trim();
+  if (cleaned.length < 10) {
+    return {
+      valid: false,
+      error: `Please enter a complete ${kind} doorstep address (house/building, street, locality, city, and PIN code).`,
+    };
+  }
+  if (cleaned.length > 500) {
+    return {
+      valid: false,
+      error: `${kind === "pickup" ? "Pickup" : "Drop"} doorstep address must be 500 characters or fewer.`,
+    };
+  }
+  if (!/[A-Za-z0-9]/.test(cleaned)) {
+    return {
+      valid: false,
+      error: `Please enter a valid ${kind} doorstep address.`,
+    };
+  }
+  return { valid: true, address: cleaned };
+}
+
+/**
+ * Authoritative server-side location & doorstep address validation.
+ * Correctly resolves "Same as Pickup Location" (including copying doorstep address & coordinates).
+ */
+export function validateBookingLocations({
+  pickupLocation,
+  dropLocation,
+  pickupAddress,
+  dropAddress,
+  pickupLatitude,
+  pickupLongitude,
+  dropLatitude,
+  dropLongitude,
+}) {
+  const cleanPickupLocation = String(pickupLocation || "").trim();
+  const rawDropLocation = String(dropLocation || "").trim();
+
+  if (cleanPickupLocation.length < 2 || cleanPickupLocation.length > 255) {
+    return { valid: false, error: "Please select a valid pickup location." };
+  }
+
+  const pickupIsDoorstep = isDoorstepLocation(cleanPickupLocation);
+  let resolvedPickupAddress = null;
+  let resolvedPickupLat = null;
+  let resolvedPickupLng = null;
+
+  if (pickupIsDoorstep) {
+    const addrCheck = validateDoorstepAddressText(pickupAddress, "pickup");
+    if (!addrCheck.valid) return addrCheck;
+    resolvedPickupAddress = addrCheck.address;
+
+    const latCheck = parseOptionalCoordinate(pickupLatitude, -90, 90, "pickup latitude");
+    if (!latCheck.valid) return latCheck;
+    const lngCheck = parseOptionalCoordinate(pickupLongitude, -180, 180, "pickup longitude");
+    if (!lngCheck.valid) return lngCheck;
+    resolvedPickupLat = latCheck.value;
+    resolvedPickupLng = lngCheck.value;
+  }
+
+  const isSameAsPickup =
+    !rawDropLocation || rawDropLocation.toLowerCase() === SAME_AS_PICKUP_VALUE.toLowerCase();
+
+  let cleanDropLocation = cleanPickupLocation;
+  let resolvedDropAddress = null;
+  let resolvedDropLat = null;
+  let resolvedDropLng = null;
+
+  if (isSameAsPickup) {
+    cleanDropLocation = cleanPickupLocation;
+    resolvedDropAddress = resolvedPickupAddress;
+    resolvedDropLat = resolvedPickupLat;
+    resolvedDropLng = resolvedPickupLng;
+  } else {
+    if (rawDropLocation.length < 2 || rawDropLocation.length > 255) {
+      return { valid: false, error: "Please select a valid drop location." };
+    }
+    cleanDropLocation = rawDropLocation;
+    if (isDoorstepLocation(cleanDropLocation)) {
+      const addrCheck = validateDoorstepAddressText(dropAddress, "drop");
+      if (!addrCheck.valid) return addrCheck;
+      resolvedDropAddress = addrCheck.address;
+
+      const latCheck = parseOptionalCoordinate(dropLatitude, -90, 90, "drop latitude");
+      if (!latCheck.valid) return latCheck;
+      const lngCheck = parseOptionalCoordinate(dropLongitude, -180, 180, "drop longitude");
+      if (!lngCheck.valid) return lngCheck;
+      resolvedDropLat = latCheck.value;
+      resolvedDropLng = lngCheck.value;
+    }
+  }
+
+  return {
+    valid: true,
+    pickupLocation: cleanPickupLocation,
+    dropLocation: cleanDropLocation,
+    pickupAddress: resolvedPickupAddress,
+    dropAddress: resolvedDropAddress,
+    pickupLatitude: resolvedPickupLat,
+    pickupLongitude: resolvedPickupLng,
+    dropLatitude: resolvedDropLat,
+    dropLongitude: resolvedDropLng,
+  };
+}
+
 /**
  * Generates a collision-resistant booking reference: DYD-YYYYMMDD-XXXXXX
  */

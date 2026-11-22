@@ -5141,15 +5141,32 @@ body {
 
 .booking-search-grid-light {
   display: grid;
-  grid-template-columns: 1.2fr 1.2fr 1fr 1fr auto;
-  gap: 1rem;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 0.95rem 1rem;
   align-items: flex-end;
+}
+
+.booking-search-grid-light > .field-group {
+  grid-column: span 3;
+  min-width: 0;
+}
+
+.booking-search-grid-light > .field-row-split {
+  grid-column: span 2;
+  min-width: 0;
+}
+
+.booking-search-grid-light > .booking-submit-btn {
+  grid-column: span 2;
+  width: 100%;
+  justify-content: center;
 }
 
 .field-group {
   display: flex;
   flex-direction: column;
   gap: 0.35rem;
+  min-width: 0;
 }
 
 .field-label {
@@ -5159,10 +5176,12 @@ body {
   display: flex;
   align-items: center;
   gap: 0.35rem;
+  white-space: nowrap;
 }
 
 .field-icon {
   color: #C9A15B;
+  flex-shrink: 0;
 }
 
 .field-input {
@@ -5174,6 +5193,13 @@ body {
   color: #2B1A12;
   font-weight: 500;
   width: 100%;
+  min-width: 0;
+  height: 2.85rem;
+  box-sizing: border-box;
+}
+
+select.field-input {
+  padding-right: 2rem;
 }
 
 .field-input:focus {
@@ -5184,8 +5210,8 @@ body {
 
 .field-row-split {
   display: grid;
-  grid-template-columns: 1.3fr 1fr;
-  gap: 0.5rem;
+  grid-template-columns: minmax(0, 1.25fr) minmax(126px, 1fr);
+  gap: 0.6rem;
 }
 
 .booking-submit-btn {
@@ -6275,9 +6301,15 @@ body {
 /* Mobile Responsive Adjustments */
 @media (max-width: 1024px) {
   .booking-search-grid-light {
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
+  .booking-search-grid-light > .field-group,
+  .booking-search-grid-light > .field-row-split {
+    grid-column: span 1;
+  }
+
+  .booking-search-grid-light > .booking-submit-btn,
   .booking-submit-btn {
     grid-column: span 2;
   }
@@ -6300,19 +6332,30 @@ body {
   }
 }
 
-@media (max-width: 640px) {
+@media (max-width: 768px) {
   .booking-search-grid-light {
     grid-template-columns: 1fr;
   }
 
-  .field-row-split {
-    grid-template-columns: 1fr;
-  }
-
+  .booking-search-grid-light > .field-group,
+  .booking-search-grid-light > .field-row-split,
+  .booking-search-grid-light > .booking-submit-btn,
   .booking-submit-btn {
     grid-column: span 1;
   }
 
+  .field-row-split {
+    grid-template-columns: minmax(0, 1.25fr) minmax(128px, 1fr);
+  }
+}
+
+@media (max-width: 440px) {
+  .field-row-split {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 640px) {
   .dash-metrics-grid {
     grid-template-columns: 1fr;
   }
@@ -9651,5 +9694,135 @@ body,
 
   .hero-services-card-copy {
     padding: 1rem 1rem 1.1rem;
+  }
+}
+
+
+/* ============================================================================
+   Doorstep Delivery Address Input & Current Location Control (Heritage Theme)
+   ============================================================================ */
+
+.booking-doorstep-row {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 0.9rem;
+  margin-top: 0.25rem;
+}
+
+.doorstep-address-box {
+  background: #FBF7F0;
+  border: 1px solid rgba(201, 161, 91, 0.45);
+  border-radius: 10px;
+  padding: 0.75rem 0.85rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.doorstep-address-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.doorstep-address-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #3E2518;
+  margin: 0;
+}
+
+.doorstep-locate-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.34rem 0.7rem;
+  border-radius: 999px;
+  border: 1px solid rgba(201, 161, 91, 0.7);
+  background: #FFFDF9;
+  color: #3E2518;
+  font-size: 0.74rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease;
+}
+
+.doorstep-locate-btn:hover:not(:disabled) {
+  background: #2B1A12;
+  border-color: #C9A15B;
+  color: #F7F1E8;
+}
+
+.doorstep-locate-btn:disabled {
+  opacity: 0.7;
+  cursor: wait;
+}
+
+.doorstep-address-input {
+  width: 100%;
+  min-height: 58px;
+  padding: 0.55rem 0.7rem;
+  border: 1px solid #DFD2BE;
+  border-radius: 8px;
+  background: #FFFFFF;
+  color: #2B1A12;
+  font-family: var(--font-body);
+  font-size: 0.88rem;
+  line-height: 1.4;
+  resize: vertical;
+}
+
+.doorstep-address-input:focus {
+  outline: none;
+  border-color: #C9A15B;
+  box-shadow: 0 0 0 3px rgba(201, 161, 91, 0.18);
+}
+
+.doorstep-status {
+  margin: 0;
+  font-size: 0.76rem;
+  line-height: 1.35;
+}
+
+.doorstep-status--info {
+  color: #6B5547;
+}
+
+.doorstep-status--success {
+  color: #0F6A44;
+  font-weight: 500;
+}
+
+.doorstep-status--error {
+  color: #9A2635;
+  font-weight: 500;
+}
+
+.doorstep-mirror-note {
+  background: #F7F1E8;
+  border: 1px dashed rgba(201, 161, 91, 0.65);
+  border-radius: 8px;
+  padding: 0.6rem 0.75rem;
+  font-size: 0.8rem;
+  line-height: 1.4;
+  color: #3E2518;
+}
+
+@media (max-width: 768px) {
+  .booking-doorstep-row {
+    grid-template-columns: 1fr;
+  }
+
+  .doorstep-locate-btn {
+    min-height: 36px;
+    padding: 0.4rem 0.75rem;
   }
 }
