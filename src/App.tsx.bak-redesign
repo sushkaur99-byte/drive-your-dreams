@@ -1,0 +1,177 @@
+import { Route, Routes, useLocation } from "react-router-dom";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { FloatingWhatsApp, Footer, Header } from "./components";
+import type { Vehicle } from "./data";
+import { WorkspaceDialog, type PlatformDialogMode } from "./workspaces";
+import {
+  AboutPage,
+  ContactPage,
+  FleetPage,
+  HomePage,
+  NotFoundPage,
+  ServicesPage,
+  VehicleDetailsPage,
+} from "./pages";
+
+export default function App() {
+  const { pathname, hash } = useLocation();
+  const [dialog, setDialog] = useState<{ mode: PlatformDialogMode; vehicle?: Vehicle } | null>(null);
+
+  useEffect(() => {
+    if (!hash) {
+      window.scrollTo({ top: 0, behavior: "instant" });
+      return;
+    }
+
+    const targetId = decodeURIComponent(hash.slice(1));
+    const frame = window.requestAnimationFrame(() => {
+      const target = document.getElementById(targetId);
+      if (target) {
+        const behavior = window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth";
+        target.scrollIntoView({ behavior, block: "start" });
+      }
+    });
+
+    return () => window.cancelAnimationFrame(frame);
+  }, [pathname, hash]);
+
+  const openDialog = useCallback((mode: PlatformDialogMode, vehicle?: Vehicle) => {
+    setDialog({ mode, vehicle });
+  }, []);
+  const closeDialog = useCallback(() => {
+    if (dialog?.mode === "login") {
+      try {
+        sessionStorage.setItem("dyd_login_popup_dismissed", "true");
+        sessionStorage.setItem("dyd_login_popup_seen", "true");
+      } catch {
+        // ignore
+      }
+    }
+    setDialog(null);
+  }, [dialog]);
+
+  const autoPopupTriggeredRef = useRef(false);
+
+  // Automatic Login Popup: opens once on the homepage after load, never reopens during the same session once dismissed
+  useEffect(() => {
+    if (pathname !== "/") return;
+
+    // Do not show if user is authenticated
+    const isUserAuthenticated = (): boolean => {
+      try {
+        for (let i = 0; i < localStorage.length; i++) {
+          const key = localStorage.key(i) || "";
+          if (
+            (key.startsWith("sb-") && key.endsWith("-auth-token")) ||
+            key === "supabase.auth.token" ||
+            key === "dyd_auth_token" ||
+            key === "dyd_user"
+          ) {
+            const item = localStorage.getItem(key);
+            if (item && (item.includes("access_token") || (item !== "null" && item !== "undefined" && item !== "{}"))) {
+              return true;
+            }
+          }
+        }
+        for (let i = 0; i < sessionStorage.length; i++) {
+          const key = sessionStorage.key(i) || "";
+          if (
+            (key.startsWith("sb-") && key.endsWith("-auth-token")) ||
+            key === "supabase.auth.token" ||
+            key === "dyd_auth_token" ||
+            key === "dyd_user"
+          ) {
+            const item = sessionStorage.getItem(key);
+            if (item && (item.includes("access_token") || (item !== "null" && item !== "undefined" && item !== "{}"))) {
+              return true;
+            }
+          }
+        }
+      } catch {
+        return false;
+      }
+      return false;
+    };
+
+    if (isUserAuthenticated()) return;
+
+    // Do not show if already dismissed in this browsing session
+    try {
+      if (sessionStorage.getItem("dyd_login_popup_dismissed") === "true") {
+        return;
+      }
+    } catch {
+      return;
+    }
+
+    if (autoPopupTriggeredRef.current) return;
+
+    // Open smoothly after the homepage has loaded
+    const timer = window.setTimeout(() => {
+      try {
+        if (sessionStorage.getItem("dyd_login_popup_dismissed") === "true") return;
+      } catch {}
+      autoPopupTriggeredRef.current = true;
+      openDialog("login");
+    }, 700);
+
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [pathname, openDialog]);
+
+  useLayoutEffect(() => {
+    const targets = document.querySelectorAll<HTMLElement>(
+      "[data-reveal], [data-reveal-group], [data-image-reveal]",
+    );
+    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+    if (reducedMotion || !("IntersectionObserver" in window)) {
+      targets.forEach((target) => target.classList.add("is-visible"));
+      return;
+    }
+
+    document.documentElement.classList.add("motion-ready");
+    targets.forEach((target) => {
+      if (!target.hasAttribute("data-reveal-group")) return;
+      Array.from(target.children).forEach((child) => child.classList.add("is-reveal-item"));
+    });
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        entries.forEach((entry) => {
+          if (entry.isIntersecting) {
+            entry.target.classList.add("is-visible");
+            observer.unobserve(entry.target);
+          }
+        });
+      },
+      { rootMargin: "0px 0px -7% 0px", threshold: 0.12 },
+    );
+
+    targets.forEach((target) => observer.observe(target));
+    return () => observer.disconnect();
+  }, [pathname]);
+
+  return (
+    <>
+      <Header onOpenWorkspace={() => openDialog("login")} />
+      <main>
+        <div className="page-transition" key={pathname}>
+          <Routes>
+            <Route path="/" element={<HomePage onOpenDialog={openDialog} />} />
+            <Route path="/fleet" element={<FleetPage />} />
+            <Route path="/fleet/:slug" element={<VehicleDetailsPage onOpenBooking={(vehicle) => openDialog("booking", vehicle)} />} />
+            <Route path="/services" element={<ServicesPage />} />
+            <Route path="/about" element={<AboutPage />} />
+            <Route path="/contact" element={<ContactPage />} />
+            <Route path="*" element={<NotFoundPage />} />
+          </Routes>
+        </div>
+      </main>
+      <Footer onOpenPartnership={() => openDialog("partnership")} />
+      <FloatingWhatsApp />
+      {dialog && <WorkspaceDialog mode={dialog.mode} onClose={closeDialog} vehicle={dialog.vehicle} />}
+    </>
+  );
+}

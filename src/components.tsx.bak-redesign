@@ -1,0 +1,606 @@
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { Link, NavLink, useLocation } from "react-router-dom";
+import type { ReactNode } from "react";
+import {
+  formatINR,
+  services,
+  vehicles,
+  type Vehicle,
+  type VehicleCategory,
+  type VehicleFuel,
+  type VehicleTransmission,
+} from "./data";
+import { Icon, WhatsAppIcon } from "./icons";
+
+export function ArrowIcon({ diagonal = false }: { diagonal?: boolean }) {
+  return (
+    <svg
+      aria-hidden="true"
+      className={diagonal ? "arrow-icon arrow-icon--diagonal" : "arrow-icon"}
+      viewBox="0 0 20 20"
+      fill="none"
+    >
+      <path d="M3.5 10h12m-5-5 5 5-5 5" stroke="currentColor" strokeWidth="1.4" />
+    </svg>
+  );
+}
+
+export function BrandMark() {
+  return (
+    <Link aria-label="Drive Your Dreams home" className="brand" to="/">
+      <span aria-hidden="true" className="brand-monogram">DYD</span>
+      <span className="brand-caption">DRIVE YOUR DREAMS</span>
+    </Link>
+  );
+}
+
+const serviceMenuLabels = [
+  "Self-Drive Rentals",
+  "Chauffeur Driven",
+  "Wedding Cars",
+  "Airport Transfers",
+  "Corporate Rentals",
+  "Outstation Trips",
+];
+
+export function Header({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
+  const { pathname } = useLocation();
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [openDropdown, setOpenDropdown] = useState<"fleet" | "services" | null>(null);
+  const headerRef = useRef<HTMLElement>(null);
+  const mainNavRef = useRef<HTMLElement>(null);
+  const menuButtonRef = useRef<HTMLButtonElement>(null);
+  const fleetButtonRef = useRef<HTMLButtonElement>(null);
+  const servicesButtonRef = useRef<HTMLButtonElement>(null);
+
+  function closeNavigation() {
+    setMenuOpen(false);
+    setOpenDropdown(null);
+  }
+
+  function toggleDropdown(name: "fleet" | "services") {
+    setOpenDropdown((current) => current === name ? null : name);
+  }
+
+  useEffect(() => {
+    if (!menuOpen) return;
+
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const focusFrame = window.requestAnimationFrame(() => {
+      mainNavRef.current?.querySelector<HTMLElement>("a, button")?.focus({ preventScroll: true });
+    });
+
+    return () => {
+      window.cancelAnimationFrame(focusFrame);
+      document.body.style.overflow = previousOverflow;
+    };
+  }, [menuOpen]);
+
+  useEffect(() => {
+    function handlePointerDown(event: PointerEvent) {
+      if (event.target instanceof Node && !headerRef.current?.contains(event.target)) {
+        closeNavigation();
+      }
+    }
+
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key !== "Escape") return;
+      if (menuOpen) {
+        menuButtonRef.current?.focus();
+      } else if (openDropdown) {
+        (openDropdown === "fleet" ? fleetButtonRef : servicesButtonRef).current?.focus();
+      }
+      closeNavigation();
+    }
+
+    document.addEventListener("pointerdown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [menuOpen, openDropdown]);
+
+  return (
+    <header className="site-header" ref={headerRef}>
+      <div className="header-inner">
+        <BrandMark />
+        <nav aria-label="Main navigation" className={menuOpen ? "main-nav is-open" : "main-nav"} id="primary-nav" ref={mainNavRef}>
+          <NavLink end onClick={closeNavigation} to="/">Home</NavLink>
+          <div className={`nav-dropdown${pathname.startsWith("/fleet") ? " is-current" : ""}`}>
+            <button
+              aria-controls="fleet-menu"
+              aria-expanded={openDropdown === "fleet"}
+              className="nav-dropdown-trigger"
+              onClick={() => toggleDropdown("fleet")}
+              onKeyDown={(event) => {
+                if (event.key === "ArrowDown") {
+                  setOpenDropdown("fleet");
+                  window.requestAnimationFrame(() => document.querySelector<HTMLElement>("#fleet-menu a")?.focus());
+                }
+              }}
+              ref={fleetButtonRef}
+              type="button"
+            >
+              Fleet <Icon className="nav-chevron" name="chevron" />
+            </button>
+            <div className={`nav-dropdown-menu${openDropdown === "fleet" ? " is-open" : ""}`} id="fleet-menu">
+              <Link className="dropdown-feature" onClick={closeNavigation} to="/fleet">View all cars <ArrowIcon /></Link>
+              {vehicles.map((vehicle) => (
+                <Link key={vehicle.slug} onClick={closeNavigation} to={`/fleet/${vehicle.slug}`}>{vehicle.name}</Link>
+              ))}
+            </div>
+          </div>
+          <div className={`nav-dropdown${pathname.startsWith("/services") ? " is-current" : ""}`}>
+            <button
+              aria-controls="services-menu"
+              aria-expanded={openDropdown === "services"}
+              className="nav-dropdown-trigger"
+              onClick={() => toggleDropdown("services")}
+              onKeyDown={(event) => {
+                if (event.key === "ArrowDown") {
+                  setOpenDropdown("services");
+                  window.requestAnimationFrame(() => document.querySelector<HTMLElement>("#services-menu a")?.focus());
+                }
+              }}
+              ref={servicesButtonRef}
+              type="button"
+            >
+              Services <Icon className="nav-chevron" name="chevron" />
+            </button>
+            <div className={`nav-dropdown-menu nav-dropdown-menu--services${openDropdown === "services" ? " is-open" : ""}`} id="services-menu">
+              <Link className="dropdown-feature" onClick={closeNavigation} to="/services">All services <ArrowIcon /></Link>
+              {services.slice(0, 6).map((service, index) => (
+                <Link key={service.number} onClick={closeNavigation} to={`/services#service-${service.number}`}>
+                  {serviceMenuLabels[index]}
+                </Link>
+              ))}
+            </div>
+          </div>
+          <NavLink onClick={closeNavigation} to="/about">About</NavLink>
+          <NavLink onClick={closeNavigation} to="/contact">Contact</NavLink>
+          <button
+            className="nav-account-mobile"
+            onClick={() => {
+              closeNavigation();
+              onOpenWorkspace();
+            }}
+            type="button"
+          >
+            <Icon name="user" /> Account
+          </button>
+          <Link className="button button--primary nav-book-mobile" onClick={closeNavigation} to="/#booking">
+            Book Now <ArrowIcon diagonal />
+          </Link>
+        </nav>
+        <div className="header-actions">
+          <button className="account-link" onClick={onOpenWorkspace} type="button">
+            <Icon name="user" /> <span>Account</span>
+          </button>
+          <Link className="button button--primary header-book" to="/#booking">Book Now <ArrowIcon diagonal /></Link>
+        </div>
+        <button
+          aria-expanded={menuOpen}
+          aria-controls="primary-nav"
+          aria-label={menuOpen ? "Close navigation menu" : "Open navigation menu"}
+          className={`menu-toggle${menuOpen ? " is-open" : ""}`}
+          onClick={() => setMenuOpen(!menuOpen)}
+          ref={menuButtonRef}
+          type="button"
+        >
+          <span /><span /><span />
+        </button>
+      </div>
+    </header>
+  );
+}
+
+export function Footer({ onOpenPartnership }: { onOpenPartnership: () => void }) {
+  return (
+    <footer className="site-footer">
+      <div className="footer-main">
+        <div className="footer-brand-block">
+          <BrandMark />
+          <p className="footer-tagline">Luxury. Performance. Freedom.</p>
+        </div>
+        <div className="footer-links">
+          <div>
+            <span className="eyebrow">Explore</span>
+            <Link to="/fleet">Our fleet</Link>
+            <Link to="/services">Our services</Link>
+            <Link to="/about">Our story</Link>
+          </div>
+          <div>
+            <span className="eyebrow">Get in touch</span>
+            <Link to="/contact">Make an enquiry</Link>
+            <button className="footer-link-button" onClick={onOpenPartnership} type="button">Partner with us</button>
+            <a href="https://wa.me/916390000439?text=Hello%20DRIVE%20YOUR%20DREAMS%2C%20I%20would%20like%20to%20enquire%20about%20your%20car%20rental%20services." rel="noreferrer" target="_blank">WhatsApp us</a>
+            <span>Account and booking previews only</span>
+          </div>
+        </div>
+      </div>
+      <div className="footer-bottom">
+        <div aria-label="Social profiles; links not configured" className="footer-social" role="group">
+          <span aria-label="Instagram" role="img"><Icon name="instagram" /></span>
+          <span aria-label="YouTube" role="img"><Icon name="youtube" /></span>
+          <span aria-label="LinkedIn" role="img"><Icon name="linkedin" /></span>
+          <span aria-label="X" role="img"><Icon name="x" /></span>
+        </div>
+        <span>© {new Date().getFullYear()} Drive Your Dreams</span>
+        <span>Social profile links to be added.</span>
+      </div>
+    </footer>
+  );
+}
+
+export function PageIntro({
+  eyebrow,
+  title,
+  copy,
+  image,
+}: {
+  eyebrow: string;
+  title: ReactNode;
+  copy?: string;
+  image?: string;
+}) {
+  return (
+    <section className={`page-intro${image ? " page-intro--image" : ""}`}>
+      {image && <Photo alt="" className="page-intro-image" src={image} />}
+      <div className="page-intro-content" data-reveal>
+        <span className="eyebrow">{eyebrow}</span>
+        <h1>{title}</h1>
+        {copy && <p>{copy}</p>}
+      </div>
+    </section>
+  );
+}
+
+export function SectionHeading({
+  eyebrow,
+  title,
+  copy,
+  light = false,
+}: {
+  eyebrow: string;
+  title: ReactNode;
+  copy?: string;
+  light?: boolean;
+}) {
+  return (
+    <div className={`section-heading${light ? " section-heading--light" : ""}`} data-reveal>
+      <span className="eyebrow">{eyebrow}</span>
+      <h2>{title}</h2>
+      {copy && <p>{copy}</p>}
+    </div>
+  );
+}
+
+export function VehicleCard({ vehicle, compact = false }: { vehicle: Vehicle; compact?: boolean }) {
+  const primaryPhoto = vehicle.photos?.find((photo) => photo.view === "primary");
+
+  return (
+    <article className={`vehicle-card${compact ? " vehicle-card--compact" : ""}`}>
+      <Link aria-label={`View ${vehicle.name}`} className="vehicle-image-link" data-image-reveal to={`/fleet/${vehicle.slug}`}>
+        <Photo
+          alt={`${vehicle.name} exterior`}
+          height={primaryPhoto?.height}
+          placeholderName={vehicle.name}
+          src={primaryPhoto?.src}
+          width={primaryPhoto?.width}
+        />
+      </Link>
+      <div className="vehicle-card-body">
+        <div className="vehicle-card-title">
+          <div>
+            <span className="vehicle-year">{vehicle.variant} · {vehicle.year}</span>
+            <h3>{vehicle.name}</h3>
+          </div>
+          <p><strong>{formatINR(vehicle.dailyPrice)}</strong><span> / day</span></p>
+        </div>
+        <span className="vehicle-category">{vehicle.category}</span>
+        <div className="vehicle-meta">
+          <span>{vehicle.fuel}</span>
+          <span>{vehicle.transmission}</span>
+          <span>{vehicle.seats} seats</span>
+          <span>{vehicle.kmPerDay} km / day</span>
+        </div>
+        {compact && (
+          <Link aria-label={`View ${vehicle.name}`} className="vehicle-card-arrow" to={`/fleet/${vehicle.slug}`}>
+            <ArrowIcon diagonal />
+          </Link>
+        )}
+        {!compact && (
+          <Link className="text-link" to={`/fleet/${vehicle.slug}`}>View Details <ArrowIcon /></Link>
+        )}
+      </div>
+    </article>
+  );
+}
+
+export function TextLink({ to, children }: { to: string; children: string }) {
+  return <Link className="text-link" to={to}>{children}<ArrowIcon /></Link>;
+}
+
+export type FleetFilterValues = {
+  query: string;
+  category: "All" | VehicleCategory;
+  fuel: "All" | VehicleFuel;
+  transmission: "All" | VehicleTransmission;
+  seats: "All" | "5" | "7";
+  minPrice: number;
+  maxPrice: number;
+  sort: "default" | "price-asc" | "price-desc";
+};
+
+export function FleetFilterControls({
+  values,
+  minimumPrice,
+  maximumPrice,
+  resultCount,
+  onChange,
+  onClear,
+}: {
+  values: FleetFilterValues;
+  minimumPrice: number;
+  maximumPrice: number;
+  resultCount: number;
+  onChange: (values: Partial<FleetFilterValues>) => void;
+  onClear: () => void;
+}) {
+  const [mobileOpen, setMobileOpen] = useState(false);
+
+  return (
+    <section aria-label="Filter the vehicle fleet" className={`fleet-controls${mobileOpen ? " is-expanded" : ""}`}>
+      <button
+        aria-controls="fleet-filter-panel"
+        aria-expanded={mobileOpen}
+        className="fleet-controls-toggle"
+        onClick={() => setMobileOpen((open) => !open)}
+        type="button"
+      >
+        <span>Search &amp; filters</span>
+        <span aria-hidden="true" className="fleet-controls-toggle-icon">+</span>
+      </button>
+      <div className="fleet-filter-panel" id="fleet-filter-panel">
+        <label className="fleet-search-field">
+          <span>Search by name, make, model or variant</span>
+          <input
+            autoComplete="off"
+            onChange={(event) => onChange({ query: event.target.value })}
+            placeholder="Search vehicles"
+            type="search"
+            value={values.query}
+          />
+        </label>
+        <div aria-label="Vehicle category" className="fleet-category-filters" role="group">
+          {(["All", "SUV & Family", "Luxury"] as const).map((category) => (
+            <button
+              aria-pressed={values.category === category}
+              className={values.category === category ? "fleet-filter is-active" : "fleet-filter"}
+              key={category}
+              onClick={() => onChange({ category })}
+              type="button"
+            >
+              {category === "All" ? "All" : category}
+            </button>
+          ))}
+        </div>
+        <div className="fleet-filter-fields">
+          <label>
+            Fuel
+            <select
+              onChange={(event) => {
+                const value = event.currentTarget.value;
+                if (value === "All" || value === "Petrol" || value === "Diesel") onChange({ fuel: value });
+              }}
+              value={values.fuel}
+            >
+              <option value="All">All fuels</option>
+              <option value="Petrol">Petrol</option>
+              <option value="Diesel">Diesel</option>
+            </select>
+          </label>
+          <label>
+            Transmission
+            <select
+              onChange={(event) => {
+                const value = event.currentTarget.value;
+                if (value === "All" || value === "Manual" || value === "Automatic") onChange({ transmission: value });
+              }}
+              value={values.transmission}
+            >
+              <option value="All">All transmissions</option>
+              <option value="Manual">Manual</option>
+              <option value="Automatic">Automatic</option>
+            </select>
+          </label>
+          <label>
+            Seats
+            <select
+              onChange={(event) => {
+                const value = event.currentTarget.value;
+                if (value === "All" || value === "5" || value === "7") onChange({ seats: value });
+              }}
+              value={values.seats}
+            >
+              <option value="All">Any seating</option>
+              <option value="5">5 seats</option>
+              <option value="7">7 seats</option>
+            </select>
+          </label>
+          <fieldset className="fleet-price-range">
+            <legend>Daily price</legend>
+            <label>
+              <span>From</span>
+              <input
+                max={values.maxPrice}
+                min={minimumPrice}
+                onChange={(event) => onChange({ minPrice: Number(event.target.value) })}
+                step={500}
+                type="number"
+                value={values.minPrice}
+              />
+            </label>
+            <label>
+              <span>To</span>
+              <input
+                max={maximumPrice}
+                min={values.minPrice}
+                onChange={(event) => onChange({ maxPrice: Number(event.target.value) })}
+                step={500}
+                type="number"
+                value={values.maxPrice}
+              />
+            </label>
+          </fieldset>
+          <label>
+            Sort
+            <select
+              onChange={(event) => {
+                const value = event.currentTarget.value;
+                if (value === "default" || value === "price-asc" || value === "price-desc") onChange({ sort: value });
+              }}
+              value={values.sort}
+            >
+              <option value="default">Default order</option>
+              <option value="price-asc">Price: low to high</option>
+              <option value="price-desc">Price: high to low</option>
+            </select>
+          </label>
+        </div>
+        <div className="fleet-filter-footer">
+          <p aria-live="polite">{resultCount} {resultCount === 1 ? "vehicle" : "vehicles"}</p>
+          <button className="text-link" onClick={onClear} type="button">Clear filters</button>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+export function BookingSearchPanel({ onOpenBooking }: { onOpenBooking: () => void }) {
+  const categories = ["Any category", ...new Set(vehicles.map((vehicle) => vehicle.category))];
+  const [category, setCategory] = useState("Any category");
+  const [notice, setNotice] = useState("");
+
+  function handleBrowse(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setNotice("Search is not connected. Showing the illustrative sample fleet only.");
+    const behavior = window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth";
+    document.getElementById("collection")?.scrollIntoView({ behavior, block: "start" });
+  }
+
+  return (
+    <section className="booking-shell container" id="booking">
+      <div className="booking-panel">
+        <form className="booking-search-grid" onSubmit={handleBrowse}>
+          <label>
+            <span><Icon name="car" /> Vehicle category</span>
+            <select aria-label="Vehicle category" onChange={(event) => setCategory(event.target.value)} value={category}>
+              {categories.map((item) => <option key={item} value={item}>{item}</option>)}
+            </select>
+          </label>
+          <label>
+            <span><Icon name="pin" /> Pickup location</span>
+            <input autoComplete="address-level2" name="pickup" placeholder="Select location" required />
+          </label>
+          <label>
+            <span><Icon name="calendar" /> Pickup date</span>
+            <input aria-label="Pickup date" name="pickupDate" required type="date" />
+          </label>
+          <label>
+            <span><Icon name="calendar" /> Return date</span>
+            <input aria-label="Return date" name="returnDate" required type="date" />
+          </label>
+          <button className="button button--primary booking-search-button" type="submit">
+            <Icon name="search" /> Search Cars
+          </button>
+        </form>
+        <div className="booking-panel-bottom">
+          <button className="text-link" onClick={onOpenBooking} type="button">
+            Booking enquiry <ArrowIcon />
+          </button>
+          <p aria-live="polite" className="booking-note">
+            {notice || `Search not connected · ${category === "Any category" ? "Sample fleet" : category} · no availability or bookings are stored`}
+          </p>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+export function Photo({
+  src,
+  alt,
+  className = "",
+  loading = "lazy",
+  placeholderLabel = "Photography pending",
+  placeholderName,
+  srcSet,
+  sizes,
+  width,
+  height,
+}: {
+  src?: string;
+  alt: string;
+  className?: string;
+  loading?: "eager" | "lazy";
+  placeholderLabel?: string;
+  placeholderName?: string;
+  srcSet?: string;
+  sizes?: string;
+  width?: number;
+  height?: number;
+}) {
+  const [failed, setFailed] = useState(false);
+
+  return (
+    <div className={`photo-frame ${className}`} data-image-reveal>
+      {src && !failed ? (
+        <img
+          alt={alt}
+          height={height}
+          loading={loading}
+          onError={() => setFailed(true)}
+          src={src}
+          srcSet={srcSet}
+          sizes={sizes}
+          width={width}
+        />
+      ) : (
+        <div
+          aria-label={placeholderName ? `Photo coming soon: ${placeholderName}` : placeholderLabel}
+          className="photo-placeholder"
+          role="img"
+        >
+          <span>{placeholderName ? "Photo coming soon" : placeholderLabel}</span>
+          <small>{placeholderName ?? "IMAGE ASSET PENDING"}</small>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function FloatingWhatsApp() {
+  const whatsappUrl =
+    "https://wa.me/916390000439?text=Hello%20DRIVE%20YOUR%20DREAMS%2C%20I%20would%20like%20to%20enquire%20about%20your%20car%20rental%20services.";
+
+  return (
+    <a
+      aria-label="Chat with us on WhatsApp"
+      className="floating-whatsapp"
+      href={whatsappUrl}
+      rel="noreferrer"
+      target="_blank"
+    >
+      <span className="floating-whatsapp-icon" aria-hidden="true">
+        <WhatsAppIcon className="floating-whatsapp-svg" />
+      </span>
+      <span className="floating-whatsapp-content">
+        <span className="floating-whatsapp-eyebrow">Direct Contact</span>
+        <span className="floating-whatsapp-text">Chat on WhatsApp</span>
+      </span>
+    </a>
+  );
+}

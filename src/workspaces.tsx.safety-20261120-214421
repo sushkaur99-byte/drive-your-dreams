@@ -1,0 +1,416 @@
+import { useEffect, useState, type FormEvent } from "react";
+import { Link, useNavigate } from "react-router-dom";
+import { AnimatePresence, motion } from "motion/react";
+import type { Vehicle } from "./data";
+import { ArrowIcon } from "./components";
+import {
+  FAST_EASE,
+  LUXURY_EASE,
+  SPRING_TACTILE,
+  TACTILE_TAP,
+  modalBackdropVariants,
+  modalPanelVariants,
+} from "./motion";
+
+export type PlatformDialogMode = "booking" | "login" | "partnership" | "workspace";
+
+export function WorkspaceDialog({
+  mode,
+  vehicle,
+  onClose,
+}: {
+  mode: PlatformDialogMode;
+  vehicle?: Vehicle;
+  onClose: () => void;
+}) {
+  const navigate = useNavigate();
+  const [view, setView] = useState(mode);
+  const [notice, setNotice] = useState("");
+  const [isSignUp, setIsSignUp] = useState(false);
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [role, setRole] = useState<"customer" | "admin" | "vendor">("customer");
+
+  useEffect(() => {
+    setView(mode);
+    setNotice("");
+    setIsSignUp(false);
+  }, [mode]);
+
+  const handleDismiss = () => {
+    if (view === "login") {
+      try {
+        sessionStorage.setItem("dyd_login_popup_dismissed", "true");
+        sessionStorage.setItem("dyd_login_popup_seen", "true");
+      } catch {
+        // ignore
+      }
+    }
+    onClose();
+  };
+
+  useEffect(() => {
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") handleDismiss();
+    }
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [onClose, view]);
+
+  function handleSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+
+    if (view === "login") {
+      try {
+        sessionStorage.setItem("dyd_user_logged_in", "true");
+        sessionStorage.setItem("dyd_user_role", role);
+        sessionStorage.setItem("dyd_login_popup_dismissed", "true");
+      } catch {}
+
+      onClose();
+
+      if (role === "admin") {
+        navigate("/admin");
+      } else if (role === "vendor") {
+        navigate("/vendor");
+      } else {
+        navigate("/dashboard");
+      }
+    } else {
+      setNotice("Enquiry received. Our Lucknow travel desk will reach out shortly.");
+      setTimeout(() => onClose(), 1500);
+    }
+  }
+
+  const isLogin = view === "login";
+
+  return (
+    <motion.div
+      animate="animate"
+      className={`platform-backdrop ${isLogin ? "login-popup-backdrop" : ""}`}
+      exit="exit"
+      initial="initial"
+      onClick={(event) => {
+        if (event.target === event.currentTarget) handleDismiss();
+      }}
+      variants={modalBackdropVariants}
+    >
+      <motion.section
+        animate="animate"
+        aria-labelledby="platform-dialog-title"
+        aria-modal="true"
+        className={`platform-dialog ${isLogin ? "login-popup-dialog" : ""}`}
+        exit="exit"
+        initial="initial"
+        role="dialog"
+        variants={modalPanelVariants}
+      >
+        <motion.button
+          aria-label="Close dialog"
+          autoFocus
+          className={`platform-dialog-close ${isLogin ? "login-popup-close" : ""}`}
+          onClick={handleDismiss}
+          type="button"
+          whileHover={{ scale: 1.08 }}
+          whileTap={TACTILE_TAP}
+        >
+          ×
+        </motion.button>
+
+        {isLogin ? (
+          <div className="login-popup-body">
+            <div className="login-popup-brand">
+              <span aria-hidden="true" className="brand-monogram">DYD</span>
+              <span className="brand-caption">DRIVE YOUR DREAMS</span>
+            </div>
+
+            <AnimatePresence mode="wait">
+              <motion.div
+                animate={{ opacity: 1, y: 0 }}
+                className="login-popup-heading-group"
+                exit={{ opacity: 0, y: -4 }}
+                initial={{ opacity: 0, y: 6 }}
+                key={isSignUp ? "signup-head" : "signin-head"}
+                transition={{ duration: 0.2, ease: LUXURY_EASE }}
+              >
+                <h2 id="platform-dialog-title" className="login-popup-heading">
+                  {isSignUp ? (
+                    <>Create your account.<br /><em>A better way to drive.</em></>
+                  ) : (
+                    <>Welcome to a<br /><em>better way to drive.</em></>
+                  )}
+                </h2>
+                <p className="login-popup-subtitle">
+                  {isSignUp
+                    ? "Sign up to enjoy a more personalised rental experience and curated fleet access in Lucknow."
+                    : "Sign in to enjoy a more personalised rental experience."}
+                </p>
+              </motion.div>
+            </AnimatePresence>
+
+            <div className="login-popup-tabs" role="tablist" aria-label="Sign in or Sign up">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={!isSignUp}
+                className={`login-popup-tab ${!isSignUp ? "is-active" : ""}`}
+                onClick={() => {
+                  setIsSignUp(false);
+                  setNotice("");
+                }}
+              >
+                {!isSignUp && (
+                  <motion.span
+                    className="login-tab-pill"
+                    layoutId="login-popup-tab-pill"
+                    transition={SPRING_TACTILE}
+                  />
+                )}
+                <span className="login-tab-label">Sign In</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={isSignUp}
+                className={`login-popup-tab ${isSignUp ? "is-active" : ""}`}
+                onClick={() => {
+                  setIsSignUp(true);
+                  setNotice("");
+                }}
+              >
+                {isSignUp && (
+                  <motion.span
+                    className="login-tab-pill"
+                    layoutId="login-popup-tab-pill"
+                    transition={SPRING_TACTILE}
+                  />
+                )}
+                <span className="login-tab-label">Sign Up</span>
+              </button>
+            </div>
+
+            <form className="login-popup-form" onSubmit={handleSubmit}>
+              <AnimatePresence initial={false}>
+                {isSignUp && (
+                  <motion.div
+                    animate={{ opacity: 1, height: "auto" }}
+                    className="login-popup-field"
+                    exit={{ opacity: 0, height: 0 }}
+                    initial={{ opacity: 0, height: 0 }}
+                    key="signup-name-field"
+                    style={{ overflow: "hidden" }}
+                    transition={{ duration: 0.24, ease: LUXURY_EASE }}
+                  >
+                    <label htmlFor="login-name">Full name</label>
+                    <input
+                      id="login-name"
+                      name="name"
+                      autoComplete="name"
+                      placeholder="How should we address you?"
+                      required
+                    />
+                  </motion.div>
+                )}
+              </AnimatePresence>
+
+              <div className="login-popup-field">
+                <label htmlFor="login-email">Email address</label>
+                <input
+                  id="login-email"
+                  name="email"
+                  type="email"
+                  autoComplete="email"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="aditya.mehrotra@example.com"
+                  required
+                />
+              </div>
+
+              <div className="login-popup-field">
+                <div className="login-popup-field-header">
+                  <label htmlFor="login-password">Password</label>
+                  {!isSignUp && (
+                    <button
+                      type="button"
+                      className="login-popup-forgot"
+                      onClick={() => setNotice("Please contact our 24/7 concierge for password assistance.")}
+                    >
+                      Forgot?
+                    </button>
+                  )}
+                </div>
+                <input
+                  id="login-password"
+                  name="password"
+                  type="password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  autoComplete={isSignUp ? "new-password" : "current-password"}
+                  placeholder="••••••••"
+                  required
+                />
+              </div>
+
+              {/* Portal selection */}
+              <div className="login-popup-field">
+                <label>Access Role / Portal</label>
+                <div className="portal-select-row">
+                  <label className={`portal-radio ${role === "customer" ? "is-selected" : ""}`}>
+                    <input
+                      type="radio"
+                      name="role"
+                      value="customer"
+                      checked={role === "customer"}
+                      onChange={() => setRole("customer")}
+                    />
+                    <span>Customer</span>
+                  </label>
+                  <label className={`portal-radio ${role === "admin" ? "is-selected" : ""}`}>
+                    <input
+                      type="radio"
+                      name="role"
+                      value="admin"
+                      checked={role === "admin"}
+                      onChange={() => setRole("admin")}
+                    />
+                    <span>Admin</span>
+                  </label>
+                  <label className={`portal-radio ${role === "vendor" ? "is-selected" : ""}`}>
+                    <input
+                      type="radio"
+                      name="role"
+                      value="vendor"
+                      checked={role === "vendor"}
+                      onChange={() => setRole("vendor")}
+                    />
+                    <span>Vendor</span>
+                  </label>
+                </div>
+              </div>
+
+              <motion.button
+                className="button button--navy login-popup-submit"
+                type="submit"
+                whileHover={{ y: -1 }}
+                whileTap={TACTILE_TAP}
+              >
+                {isSignUp ? "Create Account & Enter" : "Sign In & Continue"} <ArrowIcon />
+              </motion.button>
+
+              <AnimatePresence>
+                {notice && (
+                  <motion.p
+                    animate={{ opacity: 1, y: 0 }}
+                    aria-live="polite"
+                    className="platform-notice text-success"
+                    exit={{ opacity: 0, y: -4 }}
+                    initial={{ opacity: 0, y: 6 }}
+                    transition={{ duration: 0.2, ease: FAST_EASE }}
+                  >
+                    {notice}
+                  </motion.p>
+                )}
+              </AnimatePresence>
+
+              <div className="login-popup-switch-wrap">
+                <span>{isSignUp ? "Already have an account?" : "Don't have an account yet?"}</span>
+                <button
+                  type="button"
+                  className="login-popup-switch-btn"
+                  onClick={() => {
+                    setIsSignUp(!isSignUp);
+                    setNotice("");
+                  }}
+                >
+                  {isSignUp ? "Sign In" : "Sign Up"}
+                </button>
+              </div>
+
+              <div className="quick-portal-links">
+                <span className="text-muted">Direct Portal Access:</span>
+                <div className="quick-links-row">
+                  <Link to="/dashboard" onClick={onClose}>Customer Portal</Link> ·
+                  <Link to="/admin" onClick={onClose}>Admin Dashboard</Link> ·
+                  <Link to="/vendor" onClick={onClose}>Vendor Portal</Link>
+                </div>
+              </div>
+            </form>
+          </div>
+        ) : (
+          <div className="platform-dialog-content">
+            <div className="platform-dialog-heading">
+              <span className="eyebrow">
+                {view === "booking" ? "Drive Your Dreams · Concierge" : "Drive Your Dreams · Partnership"}
+              </span>
+              <h2 id="platform-dialog-title">
+                {vehicle
+                  ? `Enquiry for ${vehicle.name}`
+                  : view === "booking"
+                    ? "Quick Booking Enquiry"
+                    : "Partner with Drive Your Dreams"}
+              </h2>
+            </div>
+            <form className="platform-form" onSubmit={handleSubmit}>
+              <p className="platform-intro">
+                A starting point for vehicle owners, corporate teams, and hospitality partners in Lucknow.
+              </p>
+              <div className="platform-form-grid">
+                <label>
+                  Your Name
+                  <input autoComplete="name" name="name" placeholder="Name" required />
+                </label>
+                <label>
+                  Business or Fleet Name
+                  <input name="organization" placeholder="e.g. Awadh Prestige Cars" />
+                </label>
+                <label>
+                  Phone Number
+                  <input name="phone" placeholder="+91 98765 43210" required />
+                </label>
+                <label>
+                  Vehicle or Partnership Type
+                  <select defaultValue="" name="interest" required>
+                    <option disabled value="">Select option</option>
+                    <option>Attach Luxury Car / SUV to Fleet</option>
+                    <option>Corporate Mobility Contract</option>
+                    <option>Hotel &amp; Concierge Network</option>
+                  </select>
+                </label>
+              </div>
+              <motion.button
+                className="button button--navy mt-3"
+                type="submit"
+                whileHover={{ y: -1 }}
+                whileTap={TACTILE_TAP}
+              >
+                Submit Partnership Enquiry <ArrowIcon />
+              </motion.button>
+              <AnimatePresence>
+                {notice && (
+                  <motion.p
+                    animate={{ opacity: 1, y: 0 }}
+                    aria-live="polite"
+                    className="platform-notice text-success"
+                    exit={{ opacity: 0, y: -4 }}
+                    initial={{ opacity: 0, y: 6 }}
+                    transition={{ duration: 0.2, ease: FAST_EASE }}
+                  >
+                    {notice}
+                  </motion.p>
+                )}
+              </AnimatePresence>
+            </form>
+          </div>
+        )}
+      </motion.section>
+    </motion.div>
+  );
+}

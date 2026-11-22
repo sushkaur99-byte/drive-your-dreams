@@ -1,0 +1,538 @@
+import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { Link, useParams, useSearchParams } from "react-router-dom";
+import {
+  ArrowIcon,
+  BookingSearchPanel,
+  FleetFilterControls,
+  type FleetFilterValues,
+  PageIntro,
+  Photo,
+  SectionHeading,
+  TextLink,
+  VehicleCard,
+} from "./components";
+import { EditorialCarousel } from "./EditorialCarousel";
+import { AboutMarquee } from "./AboutMarquee";
+import {
+  featuredVehicleSlugs,
+  formatINR,
+  services,
+  vehicles,
+  type Vehicle,
+} from "./data";
+import type { PlatformDialogMode } from "./workspaces";
+import { Icon, type IconName } from "./icons";
+
+const homeServices: { icon: IconName; label: string; number: string }[] = [
+  { icon: "steering", label: "Self-Drive Rentals", number: "01" },
+  { icon: "chauffeur", label: "Chauffeur Driven", number: "02" },
+  { icon: "rings", label: "Wedding Cars", number: "03" },
+  { icon: "plane", label: "Airport Transfers", number: "04" },
+  { icon: "briefcase", label: "Corporate Rentals", number: "05" },
+  { icon: "route", label: "Outstation Trips", number: "06" },
+];
+
+const reasons = [
+  { number: "01", title: "A considered collection", copy: "Every car is chosen for the way it makes a journey feel, not simply the way it looks." },
+  { number: "02", title: "Care in every detail", copy: "Immaculately presented vehicles, clear terms and a team that thinks one step ahead." },
+  { number: "03", title: "Here when it matters", copy: "From your first question to the final mile, real people are ready to make things easy." },
+];
+
+const serviceIconNames: Record<string, IconName> = {
+  "01": "steering",
+  "02": "chauffeur",
+  "03": "rings",
+  "04": "plane",
+  "05": "briefcase",
+  "06": "route",
+  "07": "car",
+};
+
+const priceBounds = {
+  minimum: Math.min(...vehicles.map((vehicle) => vehicle.dailyPrice)),
+  maximum: Math.max(...vehicles.map((vehicle) => vehicle.dailyPrice)),
+};
+
+const featuredVehicles = featuredVehicleSlugs.map((slug) => {
+  const vehicle = vehicles.find((item) => item.slug === slug);
+  if (!vehicle) throw new Error(`Featured vehicle "${slug}" is missing from the vehicle data.`);
+  return vehicle;
+});
+
+function readFleetFilters(params: URLSearchParams): FleetFilterValues {
+  const rawCategory = params.get("category");
+  const category: FleetFilterValues["category"] = rawCategory === "SUV & Family" || rawCategory === "Luxury"
+    ? rawCategory
+    : "All";
+  const rawFuel = params.get("fuel");
+  const fuel: FleetFilterValues["fuel"] = rawFuel === "Petrol" || rawFuel === "Diesel" ? rawFuel : "All";
+  const rawTransmission = params.get("transmission");
+  const transmission: FleetFilterValues["transmission"] = rawTransmission === "Manual" || rawTransmission === "Automatic"
+    ? rawTransmission
+    : "All";
+  const rawSeats = params.get("seats");
+  const seats: FleetFilterValues["seats"] = rawSeats === "5" || rawSeats === "7" ? rawSeats : "All";
+  const rawSort = params.get("sort");
+  const sort: FleetFilterValues["sort"] = rawSort === "price-asc" || rawSort === "price-desc" ? rawSort : "default";
+  const parsePrice = (key: string, fallback: number) => {
+    const rawValue = params.get(key);
+    if (rawValue === null || rawValue.trim() === "") return fallback;
+    const value = Number(rawValue);
+    return Number.isFinite(value) ? Math.min(priceBounds.maximum, Math.max(priceBounds.minimum, value)) : fallback;
+  };
+  let minPrice = parsePrice("minPrice", priceBounds.minimum);
+  let maxPrice = parsePrice("maxPrice", priceBounds.maximum);
+  if (minPrice > maxPrice) {
+    minPrice = priceBounds.minimum;
+    maxPrice = priceBounds.maximum;
+  }
+
+  return {
+    query: params.get("q") ?? "",
+    category,
+    fuel,
+    transmission,
+    seats,
+    minPrice,
+    maxPrice,
+    sort,
+  };
+}
+
+function buildFleetParams(values: FleetFilterValues): URLSearchParams {
+  const params = new URLSearchParams();
+  if (values.query.trim()) params.set("q", values.query);
+  if (values.category !== "All") params.set("category", values.category);
+  if (values.fuel !== "All") params.set("fuel", values.fuel);
+  if (values.transmission !== "All") params.set("transmission", values.transmission);
+  if (values.seats !== "All") params.set("seats", values.seats);
+  if (values.minPrice !== priceBounds.minimum) params.set("minPrice", String(values.minPrice));
+  if (values.maxPrice !== priceBounds.maximum) params.set("maxPrice", String(values.maxPrice));
+  if (values.sort !== "default") params.set("sort", values.sort);
+  return params;
+}
+
+function vehicleMatchesFilters(vehicle: Vehicle, filters: FleetFilterValues): boolean {
+  const searchText = `${vehicle.name} ${vehicle.variant}`.toLocaleLowerCase();
+  return (
+    (!filters.query.trim() || searchText.includes(filters.query.trim().toLocaleLowerCase())) &&
+    (filters.category === "All" || vehicle.category === filters.category) &&
+    (filters.fuel === "All" || vehicle.fuel === filters.fuel) &&
+    (filters.transmission === "All" || vehicle.transmission === filters.transmission) &&
+    (filters.seats === "All" || vehicle.seats === Number(filters.seats)) &&
+    vehicle.dailyPrice >= filters.minPrice &&
+    vehicle.dailyPrice <= filters.maxPrice
+  );
+}
+
+export function HomePage({
+  onOpenDialog,
+}: {
+  onOpenDialog: (mode: PlatformDialogMode) => void;
+}) {
+
+
+  return (
+    <>
+      <section className="home-hero">
+        <img
+          aria-hidden="true"
+          alt=""
+          className="home-hero-video"
+          src="/images/hero/lucknow-heritage-hero.jpg"
+        />
+        <div className="home-hero-shade" />
+        <div className="home-hero-content" data-reveal>
+          <span className="eyebrow">A different kind of drive</span>
+          <h1>Drive Your<br /><em>Dreams</em></h1>
+          <p>Experience the extraordinary with our<br className="desktop-break" /> premium luxury car rental service.</p>
+          <div className="hero-actions">
+            <Link className="button button--outline" to="/fleet">Explore Our Fleet <ArrowIcon /></Link>
+          </div>
+        </div>
+      </section>
+
+      <BookingSearchPanel onOpenBooking={() => onOpenDialog("booking")} />
+
+      <section className="section section--ivory" id="collection">
+        <div className="container fleet-section-content">
+          <div className="fleet-heading" data-reveal>
+            <span className="section-overline"><span>OUR FLEET</span></span>
+            <h2>Premium Vehicles.<br />Unmatched Experience.</h2>
+            <TextLink to="/fleet">View All Cars</TextLink>
+          </div>
+          <EditorialCarousel vehicles={featuredVehicles} />
+        </div>
+      </section>
+
+      <section className="section section--dark services-section" id="services">
+        <div className="container">
+          <div className="section-title" data-reveal>
+            <span className="section-overline"><span>OUR SERVICES</span></span>
+            <h2>More Than Just a Car Rental</h2>
+          </div>
+          <div className="service-icon-grid" data-reveal-group>
+            {homeServices.map((service) => (
+              <Link className="service-icon-item" key={service.number} to={`/services#service-${service.number}`}>
+                <Icon className="service-icon" name={service.icon} />
+                <span>{service.label}</span>
+              </Link>
+            ))}
+          </div>
+        </div>
+      </section>
+
+      <section className="promo-banner">
+        <Photo
+          alt=""
+          className="promo-image"
+          src="/images/promo/campaign-road.jpg"
+          srcSet="/images/promo/campaign-road.jpg 2400w"
+          sizes="(min-width: 1024px) 2400px, 100vw"
+          placeholderLabel=""
+          width={2400}
+          height={1028}
+        />
+        <div className="promo-shade" />
+        <div className="promo-content" data-reveal>
+          <h2>Luxury on Your Terms</h2>
+          <p>From city drives to cross-country journeys,<br className="desktop-break" /> experience unmatched luxury and comfort.</p>
+          <button className="button button--outline" onClick={() => onOpenDialog("booking")} type="button">
+            Book Your Dream Car <ArrowIcon />
+          </button>
+        </div>
+      </section>
+
+    </>
+  );
+}
+
+export function FleetPage() {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const filters = useMemo(() => readFleetFilters(searchParams), [searchParams]);
+  const filteredVehicles = useMemo(() => {
+    const matches = vehicles.filter((vehicle) => vehicleMatchesFilters(vehicle, filters));
+    if (filters.sort === "price-asc") matches.sort((first, second) => first.dailyPrice - second.dailyPrice);
+    if (filters.sort === "price-desc") matches.sort((first, second) => second.dailyPrice - first.dailyPrice);
+    return matches;
+  }, [filters]);
+
+  function updateFilters(changes: Partial<FleetFilterValues>) {
+    const next = { ...filters, ...changes };
+    next.minPrice = Math.min(priceBounds.maximum, Math.max(priceBounds.minimum, next.minPrice));
+    next.maxPrice = Math.min(priceBounds.maximum, Math.max(priceBounds.minimum, next.maxPrice));
+    if (changes.minPrice !== undefined && next.minPrice > next.maxPrice) next.maxPrice = next.minPrice;
+    if (changes.maxPrice !== undefined && next.maxPrice < next.minPrice) next.minPrice = next.maxPrice;
+    setSearchParams(buildFleetParams(next), { replace: true });
+  }
+
+  function clearFilters() {
+    setSearchParams(new URLSearchParams(), { replace: true });
+  }
+
+  return (
+    <>
+      <PageIntro eyebrow="The collection" title={<>A car for<br /><em>your kind of road.</em></>} copy="Explore the thirteen vehicles in the collection." />
+      <section className="section section--ivory">
+        <div className="container">
+          <div className="fleet-toolbar">
+            <span>Availability is not connected.</span>
+            <span>Daily rates are shown as supplied.</span>
+          </div>
+          <FleetFilterControls
+            maximumPrice={priceBounds.maximum}
+            minimumPrice={priceBounds.minimum}
+            onChange={updateFilters}
+            onClear={clearFilters}
+            resultCount={filteredVehicles.length}
+            values={filters}
+          />
+          <div className="vehicle-grid" data-reveal-group>
+            {filteredVehicles.map((vehicle) => <VehicleCard key={vehicle.slug} vehicle={vehicle} />)}
+          </div>
+          {filteredVehicles.length === 0 && (
+            <div className="fleet-empty-state" role="status">
+              <span className="eyebrow">No matching vehicles</span>
+              <h2>Try a different search.</h2>
+              <p>Adjust your filters or clear them to see the full collection.</p>
+              <button className="button button--outline" onClick={clearFilters} type="button">Clear filters</button>
+            </div>
+          )}
+        </div>
+      </section>
+      <ContactStrip />
+    </>
+  );
+}
+
+export function VehicleDetailsPage({ onOpenBooking }: { onOpenBooking: (vehicle: Vehicle) => void }) {
+  const { slug } = useParams();
+  const vehicle = vehicles.find((item) => item.slug === slug);
+  const [activePhotoIndex, setActivePhotoIndex] = useState(0);
+
+  useEffect(() => {
+    setActivePhotoIndex(0);
+  }, [slug]);
+
+  useEffect(() => {
+    if (!vehicle) return;
+    const previousTitle = document.title;
+    const descriptionMeta = document.querySelector<HTMLMetaElement>('meta[name="description"]');
+    const previousDescription = descriptionMeta?.content;
+    document.title = `${vehicle.name} ${vehicle.variant} (${vehicle.year}) | Drive Your Dreams`;
+    if (descriptionMeta) {
+      descriptionMeta.content = `${vehicle.name}, ${vehicle.variant}, ${vehicle.year}. ${vehicle.fuel}, ${vehicle.transmission}, ${vehicle.seats} seats. ${vehicle.kmPerDay} km per day; extra kilometres ₹${vehicle.extraKm}.`;
+    }
+    return () => {
+      document.title = previousTitle;
+      if (descriptionMeta && previousDescription !== undefined) descriptionMeta.content = previousDescription;
+    };
+  }, [vehicle]);
+
+  if (!vehicle) return <NotFoundPage />;
+
+  const photos = vehicle.photos ?? [];
+  const activePhoto = photos[activePhotoIndex];
+  const relatedVehicles = vehicles.filter((item) => item.category === vehicle.category && item.slug !== vehicle.slug).slice(0, 3);
+
+  return (
+    <>
+      <div className="detail-topline container" data-reveal>
+        <Link className="back-link" to="/fleet">← Back to Fleet</Link>
+        <span className="eyebrow">{vehicle.category}</span>
+      </div>
+      <section aria-label={`${vehicle.name} gallery`} className="detail-gallery container">
+        <Photo
+          alt={`${vehicle.name} ${activePhoto?.view ?? "primary"} exterior view`}
+          className="detail-gallery-main"
+          height={activePhoto?.height}
+          loading="eager"
+          placeholderName={vehicle.name}
+          src={activePhoto?.src}
+          width={activePhoto?.width}
+        />
+        {photos.length > 1 && (
+          <div aria-label={`${vehicle.name} photo views`} className="detail-gallery-thumbnails" role="group">
+            {photos.map((photo, index) => (
+              <button
+                aria-label={`Show ${photo.view} view of ${vehicle.name}`}
+                aria-pressed={activePhotoIndex === index}
+                className={activePhotoIndex === index ? "detail-gallery-thumbnail is-active" : "detail-gallery-thumbnail"}
+                key={`${vehicle.slug}-${photo.view}`}
+                onClick={() => setActivePhotoIndex(index)}
+                type="button"
+              >
+                <Photo
+                  alt=""
+                  height={photo.height}
+                  src={photo.src}
+                  width={photo.width}
+                />
+                <span>{photo.view}</span>
+              </button>
+            ))}
+          </div>
+        )}
+      </section>
+      <section className="section section--ivory detail-section">
+        <div className="container detail-layout">
+          <div className="detail-copy" data-reveal>
+            <span className="eyebrow">{vehicle.variant} · {vehicle.year}</span>
+            <h1>{vehicle.name}</h1>
+            <div className="spec-grid">
+              <Spec label="Category" value={vehicle.category} />
+              <Spec label="Variant" value={vehicle.variant} />
+              <Spec label="Model year" value={String(vehicle.year)} />
+              <Spec label="Fuel" value={vehicle.fuel} />
+              <Spec label="Transmission" value={vehicle.transmission} />
+              <Spec label="Seating capacity" value={`${vehicle.seats} seats`} />
+              <Spec label="Kilometres per day" value={`${vehicle.kmPerDay} km`} />
+              <Spec label="Extra kilometres" value={`${formatINR(vehicle.extraKm)} / km`} />
+              <Spec label="Security deposit" value={vehicle.deposit} />
+            </div>
+          </div>
+          <aside className="booking-card" data-reveal>
+            <span className="eyebrow">Daily rental price</span>
+            <p className="booking-price">{formatINR(vehicle.dailyPrice)}<span> / day</span></p>
+            <p className="booking-note">Availability and bookings are not connected.</p>
+            <button className="button button--primary button--full" onClick={() => onOpenBooking(vehicle)} type="button">Preview-only enquiry <ArrowIcon /></button>
+            <Link className="booking-contact-link" to={`/contact?vehicle=${vehicle.slug}`}>Continue to contact</Link>
+          </aside>
+        </div>
+      </section>
+      {relatedVehicles.length > 0 && (
+        <section className="section section--dark">
+          <div className="container">
+            <SectionHeading eyebrow="More in this collection" title={vehicle.category} light />
+            <div className="vehicle-grid related-vehicles" data-reveal-group>
+              {relatedVehicles.map((related) => <VehicleCard key={related.slug} vehicle={related} />)}
+            </div>
+          </div>
+        </section>
+      )}
+    </>
+  );
+}
+
+function Spec({ label, value }: { label: string; value: string }) {
+  return <div className="spec-item"><span>{label}</span><strong>{value}</strong></div>;
+}
+
+export function ServicesPage() {
+  return (
+    <>
+      <PageIntro
+        copy="A considered car and a little more care, for whatever brings you to the road."
+        eyebrow="Our services"
+        image="/images/services/services-hero.jpg"
+        title={<>Your plans.<br /><em>Our kind of drive.</em></>}
+      />
+      <section className="section section--ivory">
+        <div className="container">
+          <div className="service-list" data-reveal-group>
+            {services.map((service) => (
+              <article className="service-row" id={`service-${service.number}`} key={service.number}>
+                <span className="service-row-number">{service.number}</span>
+                <span aria-hidden="true" className="service-row-icon"><Icon name={serviceIconNames[service.number] ?? "car"} /></span>
+                <div className="service-row-copy">
+                  <h2>{service.title}</h2>
+                  <p>{service.description}</p>
+                </div>
+                <div className="service-row-media">
+                  <Photo alt={`${service.title} service`} className="service-row-thumb" height={400} src={service.image} width={640} />
+                </div>
+                <Link aria-label={`Enquire about ${service.title}`} className="service-row-link" to="/contact"><ArrowIcon diagonal /></Link>
+              </article>
+            ))}
+          </div>
+        </div>
+      </section>
+      <ContactStrip />
+    </>
+  );
+}
+
+export function AboutPage() {
+  return (
+    <>
+      <PageIntro
+        copy="A more thoughtful way to find the right car for the moments that matter."
+        eyebrow="A note from us"
+        image="/images/about/about-hero.jpg"
+        title={<>We believe in<br /><em>the long way.</em></>}
+      />
+      <section className="section section--ivory">
+        <div className="container about-intro" data-reveal-group>
+          <span className="eyebrow">Our point of view</span>
+          <div>
+            <h2>A good journey has a way of staying with you.</h2>
+            <p>It might be the quiet before the city wakes, a coastline that asks you to slow down, or the simple pleasure of being exactly where you want to be. We started Drive Your Dreams for those moments.</p>
+            <p>We bring together a distinctive collection of cars and a personal, considered service—so finding the right drive feels as good as taking it.</p>
+          </div>
+        </div>
+      </section>
+      <AboutMarquee />
+      <section className="about-image-band">
+        <Photo
+          alt="An open road disappearing into the distance"
+          height={1080}
+          placeholderLabel=""
+          src="/images/about/open-road.jpg"
+          width={1920}
+        />
+        <div data-reveal><span className="eyebrow">Our philosophy</span><p>Less about getting there.<br /><em>More about what happens along the way.</em></p></div>
+      </section>
+      <section className="section section--dark">
+        <div className="container">
+          <SectionHeading eyebrow="What we hold close" title="A few things we<br />won't compromise." light />
+          <div className="reason-grid" data-reveal-group>
+            {reasons.map((reason) => <article className="reason-card" key={reason.number}><span className="reason-number">{reason.number}</span><h3>{reason.title}</h3><p>{reason.copy}</p></article>)}
+          </div>
+        </div>
+      </section>
+      <ContactStrip />
+    </>
+  );
+}
+
+export function ContactPage() {
+  const [submitted, setSubmitted] = useState(false);
+
+  function handleSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setSubmitted(true);
+  }
+
+  return (
+    <>
+      <PageIntro eyebrow="Let's talk" title={<>Tell us where<br /><em>you'd like to go.</em></>} copy="Share a little about your plans. We'll take it from there." />
+      <section className="section section--ivory">
+        <div className="container contact-layout">
+          <div className="contact-details" data-reveal>
+            <span className="eyebrow">A real person, just a message away</span>
+            <h2>We'd love to<br />hear from you.</h2>
+            <p>For a car, a question or a little inspiration for your next journey.</p>
+            <div className="contact-item"><span className="eyebrow">Find us</span><strong>Lucknow, Uttar Pradesh, India</strong><span>Serving journeys across the city and beyond</span></div>
+            <div className="contact-item"><span className="eyebrow">Write to us</span><a href="mailto:hello@driveyourdreams.in">hello@driveyourdreams.in</a><span>Sample contact details for the visual prototype</span></div>
+            <a className="whatsapp-link" href="https://wa.me/916390000439?text=Hello%20DRIVE%20YOUR%20DREAMS%2C%20I%20would%20like%20to%20enquire%20about%20your%20car%20rental%20services." rel="noreferrer" target="_blank">
+              Start a WhatsApp conversation <ArrowIcon diagonal />
+            </a>
+          </div>
+          <form className="enquiry-form" data-reveal onSubmit={handleSubmit}>
+            <span className="eyebrow">A few details</span>
+            <label>Your name<input autoComplete="name" name="name" placeholder="How should we address you?" required /></label>
+            <label>Email address<input autoComplete="email" name="email" placeholder="you@example.com" required type="email" /></label>
+            <label>What do you have in mind?
+              <select defaultValue="" name="interest" required>
+                <option disabled value="">Choose an enquiry</option>
+                <option>Self-drive rental</option>
+                <option>Chauffeur-driven</option>
+                <option>Wedding or special occasion</option>
+                <option>Corporate or monthly rental</option>
+                <option>Something else</option>
+              </select>
+            </label>
+            <label>Your message<textarea name="message" placeholder="Dates, destination, a car you've been thinking about…" rows={4} /></label>
+            <button className="button button--teal" type="submit">Send an enquiry <ArrowIcon /></button>
+            {submitted && <p aria-live="polite" className="form-note">Thank you. This is a visual prototype; your enquiry has not been sent.</p>}
+            <p className="form-disclaimer">Visual prototype only. No enquiry is sent or stored.</p>
+          </form>
+        </div>
+      </section>
+      <section className="location-section">
+        <div className="location-map">
+          <Photo
+            alt="Lucknow location map preview"
+            height={720}
+            placeholderLabel=""
+            src="/images/contact/lucknow-map.jpg"
+            width={1280}
+          />
+          <div className="location-marker"><span /> Lucknow · Uttar Pradesh, India</div>
+          <a className="map-link" href="https://maps.google.com/?q=Lucknow%2C+Uttar%20Pradesh%2C+India" rel="noreferrer" target="_blank">Explore the map <ArrowIcon diagonal /></a>
+        </div>
+        <div className="location-copy" data-reveal><span className="eyebrow">A starting point</span><h2>Rooted in Lucknow.<br /><em>Ready for anywhere.</em></h2><p>Our journeys begin in the city and lead wherever the road takes you.</p></div>
+      </section>
+    </>
+  );
+}
+
+export function NotFoundPage() {
+  return (
+    <section className="not-found" data-reveal>
+      <span className="eyebrow">A wrong turn</span>
+      <h1>This road ends<br /><em>somewhere else.</em></h1>
+      <p>Let's get you back to somewhere good.</p>
+      <Link className="button button--teal" to="/fleet">Explore the fleet <ArrowIcon /></Link>
+    </section>
+  );
+}
+
+function ContactStrip() {
+  return (
+    <section className="contact-strip">
+      <div data-reveal><span className="eyebrow">A good place to begin</span><h2>Have a journey<br />in mind?</h2></div>
+      <Link className="button button--teal" to="/contact">Talk to our team <ArrowIcon /></Link>
+    </section>
+  );
+}

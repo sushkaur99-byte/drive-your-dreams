@@ -1,0 +1,274 @@
+{
+  "audi-a6-matrix": [
+    {
+      "view": "interior",
+      "src": "/images/vehicles/audi-a6-matrix/interior.jpg",
+      "width": 1280,
+      "height": 960
+    },
+    {
+      "view": "primary",
+      "src": "/images/vehicles/audi-a6-matrix/primary.jpg",
+      "width": 1280,
+      "height": 775
+    },
+    {
+      "view": "rear",
+      "src": "/images/vehicles/audi-a6-matrix/rear.jpg",
+      "width": 1280,
+      "height": 856
+    },
+    {
+      "view": "side",
+      "src": "/images/vehicles/audi-a6-matrix/side.jpg",
+      "width": 1280,
+      "height": 853
+    }
+  ],
+  "bmw-520d": [
+    {
+      "view": "interior",
+      "src": "/images/vehicles/bmw-520d/interior.jpg",
+      "width": 1280,
+      "height": 654
+    },
+    {
+      "view": "primary",
+      "src": "/images/vehicles/bmw-520d/primary.jpg",
+      "width": 1280,
+      "height": 960
+    },
+    {
+      "view": "rear",
+      "src": "/images/vehicles/bmw-520d/rear.jpg",
+      "width": 1280,
+      "height": 643
+    }
+  ],
+  "honda-city": [
+    {
+      "view": "interior",
+      "src": "/images/vehicles/honda-city/interior.jpg",
+      "width": 1280,
+      "height": 853
+    },
+    {
+      "view": "primary",
+      "src": "/images/vehicles/honda-city/primary.jpg",
+      "width": 1280,
+      "height": 720
+    },
+    {
+      "view": "rear",
+      "src": "/images/vehicles/honda-city/rear.jpg",
+      "width": 1280,
+      "height": 914
+    },
+    {
+      "view": "side",
+      "src": "/images/vehicles/honda-city/side.jpg",
+      "width": 1280,
+      "height": 853
+    }
+  ],
+  "hyundai-creta": [
+    {
+      "view": "interior",
+      "src": "/images/vehicles/hyundai-creta/interior.jpg",
+      "width": 1280,
+      "height": 853
+    },
+    {
+      "view": "primary",
+      "src": "/images/vehicles/hyundai-creta/primary.jpg",
+      "width": 1280,
+      "height": 768
+    },
+    {
+      "view": "rear",
+      "src": "/images/vehicles/hyundai-creta/rear.jpg",
+      "width": 1095,
+      "height": 845
+    },
+    {
+      "view": "side",
+      "src": "/images/vehicles/hyundai-creta/side.jpg",
+      "width": 1229,
+      "height": 553
+    }
+  ],
+  "hyundai-venue": [
+    {
+      "view": "interior",
+      "src": "/images/vehicles/hyundai-venue/interior.jpg",
+      "width": 1280,
+      "height": 960
+    },
+    {
+      "view": "primary",
+      "src": "/images/vehicles/hyundai-venue/primary.jpg",
+      "width": 1280,
+      "height": 715
+    },
+    {
+      "view": "rear",
+      "src": "/images/vehicles/hyundai-venue/rear.jpg",
+      "width": 1280,
+      "height": 753
+    }
+  ],
+  "hyundai-verna": [
+    {
+      "view": "primary",
+      "src": "/images/vehicles/hyundai-verna/primary.jpg",
+      "width": 1280,
+      "height": 714
+    },
+    {
+      "view": "rear",
+      "src": "/images/vehicles/hyundai-verna/rear.jpg",
+      "width": 1280,
+      "height": 700
+    },
+    {
+      "view": "side",
+      "src": "/images/vehicles/hyundai-verna/side.jpg",
+      "width": 1280,
+      "height": 710
+    }
+  ],
+  "kia-carens": [
+    {
+      "view": "interior",
+      "src": "/images/vehicles/kia-carens/interior.jpg",
+      "width": 1280,
+      "height": 768
+    },
+    {
+      "view": "primary",
+      "src": "/images/vehicles/kia-carens/primary.jpg",
+      "width": 1280,
+      "height": 768
+    },
+    {
+      "view": "rear",
+      "src": "/images/vehicles/kia-carens/rear.jpg",
+      "width": 1280,
+      "height": 721
+    }
+  ],
+  "kia-sonet": [
+    {
+      "view": "interior",
+      "src": "/images/vehicles/kia-sonet/interior.jpg",
+      "width": 964,
+      "height": 542
+    },
+    {
+      "view": "primary",
+      "src": "/images/vehicles/kia-sonet/primary.jpg",
+      "width": 1280,
+      "height": 768
+    },
+    {
+      "view": "rear",
+      "src": "/images/vehicles/kia-sonet/rear.jpg",
+      "width": 1280,
+      "height": 853
+    }
+  ],
+  "mahindra-scorpio-classic": [
+    {
+      "view": "primary",
+      "src": "/images/vehicles/mahindra-scorpio-classic/primary.jpg",
+      "width": 1280,
+      "height": 960
+    },
+    {
+      "view": "rear",
+      "src": "/images/vehicles/mahindra-scorpio-classic/rear.jpg",
+      "width": 1280,
+      "height": 777
+    }
+  ],
+  "mahindra-scorpio-n": [
+    {
+      "view": "primary",
+      "src": "/images/vehicles/mahindra-scorpio-n/primary.jpg",
+      "width": 1280,
+      "height": 652
+    },
+    {
+      "view": "rear",
+      "src": "/images/vehicles/mahindra-scorpio-n/rear.jpg",
+      "width": 1280,
+      "height": 675
+    }
+  ],
+  "mahindra-thar-roxx": [
+    {
+      "view": "primary",
+      "src": "/images/vehicles/mahindra-thar-roxx/primary.jpg",
+      "width": 1280,
+      "height": 720
+    },
+    {
+      "view": "rear",
+      "src": "/images/vehicles/mahindra-thar-roxx/rear.jpg",
+      "width": 1280,
+      "height": 913
+    },
+    {
+      "view": "side",
+      "src": "/images/vehicles/mahindra-thar-roxx/side.jpg",
+      "width": 1280,
+      "height": 1059
+    }
+  ],
+  "mahindra-xuv700": [
+    {
+      "view": "interior",
+      "src": "/images/vehicles/mahindra-xuv700/interior.jpg",
+      "width": 1280,
+      "height": 607
+    },
+    {
+      "view": "primary",
+      "src": "/images/vehicles/mahindra-xuv700/primary.jpg",
+      "width": 1280,
+      "height": 640
+    },
+    {
+      "view": "rear",
+      "src": "/images/vehicles/mahindra-xuv700/rear.jpg",
+      "width": 1280,
+      "height": 689
+    }
+  ],
+  "maruti-suzuki-ciaz": [
+    {
+      "view": "interior",
+      "src": "/images/vehicles/maruti-suzuki-ciaz/interior.jpg",
+      "width": 1280,
+      "height": 811
+    },
+    {
+      "view": "primary",
+      "src": "/images/vehicles/maruti-suzuki-ciaz/primary.jpg",
+      "width": 1280,
+      "height": 751
+    },
+    {
+      "view": "rear",
+      "src": "/images/vehicles/maruti-suzuki-ciaz/rear.jpg",
+      "width": 1280,
+      "height": 775
+    },
+    {
+      "view": "side",
+      "src": "/images/vehicles/maruti-suzuki-ciaz/side.jpg",
+      "width": 1280,
+      "height": 708
+    }
+  ]
+}

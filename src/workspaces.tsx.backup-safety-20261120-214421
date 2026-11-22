@@ -1,0 +1,410 @@
+import { useEffect, useState, type FormEvent } from "react";
+import type { Vehicle } from "./data";
+import { ArrowIcon } from "./components";
+
+export type PlatformDialogMode = "booking" | "login" | "partnership" | "workspace";
+
+type WorkspaceRole = "Customer" | "Admin" | "Vendor" | "Staff";
+
+type Preview = {
+  description: string;
+  sections: string[];
+  metrics: [string, string][];
+  columns: [string, string, string];
+  rows: [string, string, string][];
+};
+
+const previews: Record<WorkspaceRole, Preview> = {
+  Customer: {
+    description: "A considered overview of journeys, saved cars and account details.",
+    sections: ["Overview", "Journeys", "Saved cars", "Documents"],
+    metrics: [["Next journey", "Preview"], ["Saved cars", "Sample"], ["Account", "Not connected"]],
+    columns: ["Preview item", "Reference", "State"],
+    rows: [["Example journey", "Illustrative", "Preview"], ["Saved vehicle", "Illustrative", "Preview"]],
+  },
+  Admin: {
+    description: "An operations view for bookings, fleet, partners and team access.",
+    sections: ["Overview", "Bookings", "Fleet", "Partners"],
+    metrics: [["Bookings", "Sample"], ["Fleet", "Sample"], ["Operations", "Preview"]],
+    columns: ["Preview area", "Reference", "State"],
+    rows: [["Example booking", "Illustrative", "Preview"], ["Sample vehicle", "Illustrative", "Preview"]],
+  },
+  Vendor: {
+    description: "A partner view for vehicle details, documents and rental activity.",
+    sections: ["Overview", "Vehicles", "Documents", "Statements"],
+    metrics: [["Vehicles", "Sample"], ["Documents", "Preview"], ["Payouts", "Not connected"]],
+    columns: ["Preview item", "Reference", "State"],
+    rows: [["Example vehicle", "Illustrative", "Preview"], ["Sample document", "Illustrative", "Preview"]],
+  },
+  Staff: {
+    description: "A team view for handovers, inspections and customer support.",
+    sections: ["Overview", "Handovers", "Inspections", "Support"],
+    metrics: [["Assignments", "Sample"], ["Handover", "Preview"], ["Support", "Not connected"]],
+    columns: ["Preview item", "Reference", "State"],
+    rows: [["Example handover", "Illustrative", "Preview"], ["Sample inspection", "Illustrative", "Preview"]],
+  },
+};
+
+export function WorkspaceDialog({
+  mode,
+  vehicle,
+  onClose,
+}: {
+  mode: PlatformDialogMode;
+  vehicle?: Vehicle;
+  onClose: () => void;
+}) {
+  const [view, setView] = useState(mode);
+  const [role, setRole] = useState<WorkspaceRole>("Customer");
+  const [notice, setNotice] = useState("");
+  const [isSignUp, setIsSignUp] = useState(false);
+
+  useEffect(() => {
+    setView(mode);
+    setNotice("");
+    setIsSignUp(false);
+  }, [mode]);
+
+  const handleDismiss = () => {
+    if (view === "login") {
+      try {
+        sessionStorage.setItem("dyd_login_popup_dismissed", "true");
+        sessionStorage.setItem("dyd_login_popup_seen", "true");
+      } catch {
+        // ignore
+      }
+    }
+    onClose();
+  };
+
+  useEffect(() => {
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") handleDismiss();
+    }
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [onClose, view]);
+
+  function handleSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (view === "login") {
+      setNotice(
+        isSignUp
+          ? "Account registration is in preview mode. Authentication backend is not connected."
+          : "Account sign-in is in preview mode. Authentication backend is not connected."
+      );
+    } else {
+      setNotice("Prototype only. Nothing was submitted, stored, or connected to an account.");
+    }
+  }
+
+  const dialogTitle = {
+    booking: "A journey worth planning",
+    login: "Welcome to a better way to drive.",
+    partnership: "Let's build something together",
+    workspace: `${role} workspace`,
+  }[view];
+
+  const isLogin = view === "login";
+
+  return (
+    <div
+      className={`platform-backdrop ${isLogin ? "login-popup-backdrop" : ""}`}
+      onClick={(event) => {
+        if (event.target === event.currentTarget) handleDismiss();
+      }}
+    >
+      <section
+        aria-labelledby="platform-dialog-title"
+        aria-modal="true"
+        className={`platform-dialog ${isLogin ? "login-popup-dialog" : ""}`}
+        role="dialog"
+      >
+        <button
+          aria-label="Close dialog"
+          autoFocus
+          className={`platform-dialog-close ${isLogin ? "login-popup-close" : ""}`}
+          onClick={handleDismiss}
+          type="button"
+        >
+          ×
+        </button>
+
+        {isLogin ? (
+          <div className="login-popup-body">
+            <div className="login-popup-brand">
+              <span aria-hidden="true" className="brand-monogram">DYD</span>
+              <span className="brand-caption">DRIVE YOUR DREAMS</span>
+            </div>
+
+            <div className="login-popup-heading-group">
+              <h2 id="platform-dialog-title" className="login-popup-heading">
+                {isSignUp ? (
+                  <>Create your account.<br /><em>A better way to drive.</em></>
+                ) : (
+                  <>Welcome to a<br /><em>better way to drive.</em></>
+                )}
+              </h2>
+              <p className="login-popup-subtitle">
+                {isSignUp
+                  ? "Sign up to enjoy a more personalised rental experience and curated fleet access."
+                  : "Sign in to enjoy a more personalised rental experience."}
+              </p>
+            </div>
+
+            <div className="login-popup-tabs" role="tablist" aria-label="Sign in or Sign up">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={!isSignUp}
+                className={`login-popup-tab ${!isSignUp ? "is-active" : ""}`}
+                onClick={() => {
+                  setIsSignUp(false);
+                  setNotice("");
+                }}
+              >
+                Sign In
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={isSignUp}
+                className={`login-popup-tab ${isSignUp ? "is-active" : ""}`}
+                onClick={() => {
+                  setIsSignUp(true);
+                  setNotice("");
+                }}
+              >
+                Sign Up
+              </button>
+            </div>
+
+            <form className="login-popup-form" onSubmit={handleSubmit}>
+              {isSignUp && (
+                <div className="login-popup-field">
+                  <label htmlFor="login-name">Full name</label>
+                  <input
+                    id="login-name"
+                    name="name"
+                    autoComplete="name"
+                    placeholder="How should we address you?"
+                    required
+                  />
+                </div>
+              )}
+
+              <div className="login-popup-field">
+                <label htmlFor="login-email">Email address</label>
+                <input
+                  id="login-email"
+                  name="email"
+                  type="email"
+                  autoComplete="email"
+                  placeholder="you@example.com"
+                  required
+                />
+              </div>
+
+              <div className="login-popup-field">
+                <div className="login-popup-field-header">
+                  <label htmlFor="login-password">Password</label>
+                  {!isSignUp && (
+                    <button
+                      type="button"
+                      className="login-popup-forgot"
+                      onClick={() => setNotice("Password reset will be available once authentication service is connected.")}
+                    >
+                      Forgot?
+                    </button>
+                  )}
+                </div>
+                <input
+                  id="login-password"
+                  name="password"
+                  type="password"
+                  autoComplete={isSignUp ? "new-password" : "current-password"}
+                  placeholder="••••••••"
+                  required
+                />
+              </div>
+
+              <p className="login-popup-disclaimer">
+                Authentication, accounts and access permissions are not connected.
+              </p>
+
+              <button className="button login-popup-submit" type="submit">
+                {isSignUp ? "Create Account" : "Sign In"} <ArrowIcon />
+              </button>
+
+              {notice && <p aria-live="polite" className="platform-notice">{notice}</p>}
+
+              <div className="login-popup-switch-wrap">
+                <span>{isSignUp ? "Already have an account?" : "Don't have an account yet?"}</span>
+                <button
+                  type="button"
+                  className="login-popup-switch-btn"
+                  onClick={() => {
+                    setIsSignUp(!isSignUp);
+                    setNotice("");
+                  }}
+                >
+                  {isSignUp ? "Sign In" : "Sign Up"}
+                </button>
+              </div>
+
+              <button
+                className="platform-text-button login-popup-workspace-link"
+                onClick={() => {
+                  setNotice("");
+                  setView("workspace");
+                }}
+                type="button"
+              >
+                Explore role-based workspace preview →
+              </button>
+            </form>
+          </div>
+        ) : (
+          <>
+            <div className="platform-dialog-heading">
+              <span className="eyebrow">Drive Your Dreams · Preview</span>
+              <h2 id="platform-dialog-title">{dialogTitle}</h2>
+            </div>
+
+            {view === "workspace" ? (
+              <WorkspacePreview role={role} onRoleChange={setRole} />
+            ) : (
+              <div className="platform-dialog-content">
+                {view === "booking" && (
+                  <form className="platform-form" onSubmit={handleSubmit}>
+                    <p className="platform-intro">
+                      {vehicle ? `Enquiry about ${vehicle.name}. ` : ""}
+                      Share a few details to preview the booking enquiry interface.
+                    </p>
+                    <div className="platform-form-grid">
+                      <label>Your name<input autoComplete="name" name="name" placeholder="How should we address you?" required /></label>
+                      <label>Email address<input autoComplete="email" name="email" placeholder="you@example.com" required type="email" /></label>
+                      <label>Pickup location<input name="location" placeholder="City or area" required /></label>
+                      <label>Journey type
+                        <select defaultValue="" name="journey" required>
+                          <option disabled value="">Choose a service</option>
+                          <option>Self-drive</option>
+                          <option>Chauffeur-driven</option>
+                          <option>Monthly rental</option>
+                          <option>Other enquiry</option>
+                        </select>
+                      </label>
+                      <label>Pickup date<input name="pickupDate" required type="date" /></label>
+                      <label>Return date<input name="returnDate" required type="date" /></label>
+                      <label className="platform-field-wide">A note for our team<textarea name="message" placeholder="A vehicle, a destination or anything else we should know…" rows={3} /></label>
+                    </div>
+                    <p className="platform-disclaimer">Visual preview only. Availability is not checked and no booking or enquiry is sent or saved.</p>
+                    <button className="button button--teal" type="submit">Preview enquiry <ArrowIcon /></button>
+                    {notice && <p aria-live="polite" className="platform-notice">{notice}</p>}
+                  </form>
+                )}
+
+                {view === "partnership" && (
+                  <form className="platform-form" onSubmit={handleSubmit}>
+                    <p className="platform-intro">A starting point for vehicle owners, corporate teams and travel partners.</p>
+                    <div className="platform-form-grid">
+                      <label>Your name<input autoComplete="name" name="name" placeholder="Name" required /></label>
+                      <label>Business or organisation<input autoComplete="organization" name="organization" placeholder="Organisation name" /></label>
+                      <label>Email address<input autoComplete="email" name="email" placeholder="you@example.com" required type="email" /></label>
+                      <label>I'm interested in
+                        <select defaultValue="" name="interest" required>
+                          <option disabled value="">Choose an enquiry</option>
+                          <option>Vehicle partnership</option>
+                          <option>Corporate mobility</option>
+                          <option>Travel or vendor network</option>
+                        </select>
+                      </label>
+                      <label className="platform-field-wide">A little more about your plans<textarea name="message" placeholder="Tell us what you have in mind…" rows={3} /></label>
+                    </div>
+                    <p className="platform-disclaimer">Visual preview only. Your details are not sent, stored, or shared.</p>
+                    <button className="button button--teal" type="submit">Preview partnership enquiry <ArrowIcon /></button>
+                    {notice && <p aria-live="polite" className="platform-notice">{notice}</p>}
+                  </form>
+                )}
+              </div>
+            )}
+          </>
+        )}
+      </section>
+    </div>
+  );
+}
+
+function WorkspacePreview({
+  role,
+  onRoleChange,
+}: {
+  role: WorkspaceRole;
+  onRoleChange: (role: WorkspaceRole) => void;
+}) {
+  const preview = previews[role];
+
+  return (
+    <div className="workspace-preview">
+      <p className="platform-disclaimer">
+        Static workspace concept · All content is illustrative; no real accounts, bookings, vehicles, or staff records are connected.
+      </p>
+      <div aria-label="Choose a workspace preview" className="workspace-role-tabs" role="group">
+        {(Object.keys(previews) as WorkspaceRole[]).map((item) => (
+          <button
+            aria-pressed={role === item}
+            className={role === item ? "workspace-role is-active" : "workspace-role"}
+            key={item}
+            onClick={() => onRoleChange(item)}
+            type="button"
+          >
+            {item}
+          </button>
+        ))}
+      </div>
+      <div className="workspace-panel">
+        <div className="workspace-side">
+          <span className="eyebrow">{role} · Preview</span>
+          {preview.sections.map((section, index) => (
+            <span className={index === 0 ? "workspace-side-item is-active" : "workspace-side-item"} key={section}>
+              {section}
+            </span>
+          ))}
+          <span className="workspace-side-caption">Account access not connected</span>
+        </div>
+        <div className="workspace-main">
+          <div className="workspace-main-heading">
+            <span className="eyebrow">Illustrative interface</span>
+            <h3>{role} overview</h3>
+            <p>{preview.description}</p>
+          </div>
+          <div className="workspace-metrics">
+            {preview.metrics.map(([label, value]) => (
+              <div className="workspace-metric" key={label}>
+                <span>{label}</span>
+                <strong>{value}</strong>
+              </div>
+            ))}
+          </div>
+          <div className="workspace-table-wrap">
+            <table className="workspace-table">
+              <thead><tr>{preview.columns.map((column) => <th key={column}>{column}</th>)}</tr></thead>
+              <tbody>
+                {preview.rows.map((row) => (
+                  <tr key={row[0]}>{row.map((cell) => <td key={cell}>{cell}</td>)}</tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
