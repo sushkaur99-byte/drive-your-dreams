@@ -144,8 +144,14 @@ export default function App() {
                     />
                   }
                 />
-                <Route path="/admin" element={<AdminDashboard />} />
-                <Route path="/admin/dashboard" element={<AdminDashboard />} />
+                <Route
+                  path="/admin"
+                  element={<AdminDashboard onOpenLogin={() => openDialog("login")} />}
+                />
+                <Route
+                  path="/admin/dashboard"
+                  element={<AdminDashboard onOpenLogin={() => openDialog("login")} />}
+                />
                 <Route path="/vendor" element={<VendorDashboard />} />
                 <Route path="/vendor/dashboard" element={<VendorDashboard />} />
 

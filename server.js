@@ -684,20 +684,33 @@ app.get("/api/health", async (req, res) => {
 // Authentication & Session Endpoints (Email + Password Only, HTTP-Only Cookies)
 // ============================================================================
 
+const authRateBuckets = new Map();
+function checkAuthRateLimit(req, bucketName, maxAttempts = 15, windowMs = 15 * 60 * 1000) {
+  const ip = String(req.ip || req.socket?.remoteAddress || "unknown");
+  const key = `${bucketName}:${ip}`;
+  const now = Date.now();
+  const entry = authRateBuckets.get(key);
+  if (!entry || now > entry.resetAt) {
+    authRateBuckets.set(key, { count: 1, resetAt: now + windowMs });
+    return { allowed: true };
+  }
+  if (entry.count >= maxAttempts) {
+    return { allowed: false, retryAfterSec: Math.ceil((entry.resetAt - now) / 1000) };
+  }
+  entry.count += 1;
+  return { allowed: true };
+}
+
 async function findCustomerByEmail(email) {
   const normalized = String(email || "").trim().toLowerCase();
   if (!normalized) return null;
   if (pool) {
-    try {
-      const result = await pool.query(
-        `SELECT id, full_name, email, phone, password_hash, role, kyc_verified, city, state, created_at
-         FROM customers WHERE LOWER(email) = $1 LIMIT 1`,
-        [normalized]
-      );
-      return result.rows[0] || null;
-    } catch (err) {
-      console.warn("[Auth] findCustomerByEmail fallback:", err.message);
-    }
+    const result = await pool.query(
+      `SELECT id, full_name, email, phone, password_hash, role, account_status, kyc_verified, city, state, created_at
+       FROM customers WHERE LOWER(email) = $1 LIMIT 1`,
+      [normalized]
+    );
+    return result.rows[0] || null;
   }
   return fallbackCustomers.find((c) => String(c.email).toLowerCase() === normalized) || null;
 }
@@ -708,16 +721,12 @@ async function createAuthSession(customerId, rememberMe = false) {
   const expiresAt = new Date(Date.now() + getSessionDurationMs(rememberMe));
 
   if (pool) {
-    try {
-      await pool.query(
-        `INSERT INTO auth_sessions (customer_id, token_hash, remember_me, expires_at)
-         VALUES ($1, $2, $3, $4)`,
-        [customerId, tokenHash, Boolean(rememberMe), expiresAt.toISOString()]
-      );
-      return { rawToken, expiresAt };
-    } catch (err) {
-      console.warn("[Auth] createAuthSession fallback:", err.message);
-    }
+    await pool.query(
+      `INSERT INTO auth_sessions (customer_id, token_hash, remember_me, expires_at)
+       VALUES ($1, $2, $3, $4)`,
+      [customerId, tokenHash, Boolean(rememberMe), expiresAt.toISOString()]
+    );
+    return { rawToken, expiresAt };
   }
 
   fallbackSessions.set(tokenHash, {
@@ -736,21 +745,18 @@ async function resolveAuthenticatedUser(req) {
   const tokenHash = hashToken(rawToken);
 
   if (pool) {
-    try {
-      const result = await pool.query(
-        `SELECT c.id, c.full_name, c.email, c.phone, c.role, c.kyc_verified, c.city, c.state, c.created_at
-         FROM auth_sessions s
-         JOIN customers c ON c.id = s.customer_id
-         WHERE s.token_hash = $1
-           AND s.revoked_at IS NULL
-           AND s.expires_at > NOW()
-         LIMIT 1`,
-        [tokenHash]
-      );
-      return result.rows[0] ? sanitizeUser(result.rows[0]) : null;
-    } catch (err) {
-      console.warn("[Auth] resolveAuthenticatedUser fallback:", err.message);
-    }
+    const result = await pool.query(
+      `SELECT c.id, c.full_name, c.email, c.phone, c.role, c.account_status, c.kyc_verified, c.city, c.state, c.created_at
+       FROM auth_sessions s
+       JOIN customers c ON c.id = s.customer_id
+       WHERE s.token_hash = $1
+         AND s.revoked_at IS NULL
+         AND s.expires_at > NOW()
+         AND COALESCE(c.account_status, 'active') = 'active'
+       LIMIT 1`,
+      [tokenHash]
+    );
+    return result.rows[0] ? sanitizeUser(result.rows[0]) : null;
   }
 
   const session = fallbackSessions.get(tokenHash);
@@ -758,12 +764,45 @@ async function resolveAuthenticatedUser(req) {
     return null;
   }
   const customer = fallbackCustomers.find((c) => c.id === session.customer_id);
-  return customer ? sanitizeUser(customer) : null;
+  if (!customer || customer.account_status === "suspended") return null;
+  return sanitizeUser(customer);
+}
+
+/**
+ * Authoritative server-side Admin RBAC guard.
+ * Always resolves session from HttpOnly cookie against PostgreSQL.
+ */
+async function requireAdmin(req, res, next) {
+  try {
+    const user = await resolveAuthenticatedUser(req);
+    if (!user) {
+      return res.status(401).json({ error: "Admin authentication required. Please log in." });
+    }
+    if (user.role !== "admin") {
+      return res.status(403).json({ error: "Forbidden. Administrator privileges are required." });
+    }
+    req.adminUser = user;
+    next();
+  } catch (err) {
+    console.error("[requireAdmin]", err.message);
+    res.status(503).json({ error: "Authentication service is temporarily unavailable." });
+  }
+}
+
+function isVehiclePubliclyVisible(vehicle) {
+  if (!vehicle) return false;
+  const approved = (vehicle.approval_status ?? "approved") === "approved";
+  const published = vehicle.is_published !== false;
+  return approved && published;
 }
 
 // POST /api/auth/register
 app.post("/api/auth/register", async (req, res) => {
   try {
+    const rate = checkAuthRateLimit(req, "register", 15);
+    if (!rate.allowed) {
+      return res.status(429).json({ error: "Too many registration attempts. Please try again later." });
+    }
     const { fullName, email, phone, password } = req.body || {};
 
     const contactCheck = validateCustomerDetails({
@@ -860,6 +899,10 @@ app.post("/api/auth/register", async (req, res) => {
 // POST /api/auth/login
 app.post("/api/auth/login", async (req, res) => {
   try {
+    const rate = checkAuthRateLimit(req, "login", 20);
+    if (!rate.allowed) {
+      return res.status(429).json({ error: "Too many login attempts. Please wait a few minutes and try again." });
+    }
     const { email, password, rememberMe = false } = req.body || {};
     const cleanEmail = String(email || "").trim().toLowerCase();
     const rawPassword = String(password || "");
@@ -871,6 +914,9 @@ app.post("/api/auth/login", async (req, res) => {
     const customer = await findCustomerByEmail(cleanEmail);
     if (!customer || !customer.password_hash || !verifyPassword(rawPassword, customer.password_hash)) {
       return res.status(401).json({ error: "Invalid email address or password." });
+    }
+    if (customer.account_status === "suspended") {
+      return res.status(403).json({ error: "This account has been suspended. Please contact Drive Your Dreams support." });
     }
 
     const { rawToken } = await createAuthSession(customer.id, Boolean(rememberMe));
@@ -889,11 +935,16 @@ app.post("/api/auth/login", async (req, res) => {
 
 // GET /api/auth/me
 app.get("/api/auth/me", async (req, res) => {
-  const user = await resolveAuthenticatedUser(req);
-  if (!user) {
-    return res.json({ authenticated: false, user: null });
+  try {
+    const user = await resolveAuthenticatedUser(req);
+    if (!user) {
+      return res.json({ authenticated: false, user: null });
+    }
+    res.json({ authenticated: true, user });
+  } catch (err) {
+    console.error("[GET /api/auth/me]", err.message);
+    res.status(503).json({ authenticated: false, user: null, error: "Authentication service temporarily unavailable." });
   }
-  res.json({ authenticated: true, user });
 });
 
 // POST /api/auth/logout
@@ -921,6 +972,10 @@ app.post("/api/auth/logout", async (req, res) => {
 // POST /api/auth/forgot-password
 app.post("/api/auth/forgot-password", async (req, res) => {
   try {
+    const rate = checkAuthRateLimit(req, "forgot", 10);
+    if (!rate.allowed) {
+      return res.status(429).json({ error: "Too many password reset requests. Please try again later." });
+    }
     const cleanEmail = String(req.body?.email || "").trim().toLowerCase();
     const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
     if (!emailRegex.test(cleanEmail)) {
@@ -936,22 +991,11 @@ app.post("/api/auth/forgot-password", async (req, res) => {
       const expiresAt = getResetCodeExpiryDate();
 
       if (pool) {
-        try {
-          await pool.query(
-            `INSERT INTO password_reset_tokens (customer_id, email, code_hash, expires_at)
-             VALUES ($1, $2, $3, $4)`,
-            [customer.id, cleanEmail, codeHash, expiresAt.toISOString()]
-          );
-        } catch (err) {
-          console.warn("[POST /api/auth/forgot-password] Fallback:", err.message);
-          fallbackResetTokens.push({
-            customer_id: customer.id,
-            email: cleanEmail,
-            code_hash: codeHash,
-            expires_at: expiresAt.toISOString(),
-            used_at: null,
-          });
-        }
+        await pool.query(
+          `INSERT INTO password_reset_tokens (customer_id, email, code_hash, expires_at)
+           VALUES ($1, $2, $3, $4)`,
+          [customer.id, cleanEmail, codeHash, expiresAt.toISOString()]
+        );
       } else {
         fallbackResetTokens.push({
           customer_id: customer.id,
@@ -982,6 +1026,10 @@ app.post("/api/auth/forgot-password", async (req, res) => {
 // POST /api/auth/reset-password
 app.post("/api/auth/reset-password", async (req, res) => {
   try {
+    const rate = checkAuthRateLimit(req, "reset", 10);
+    if (!rate.allowed) {
+      return res.status(429).json({ error: "Too many reset attempts. Please request a new code later." });
+    }
     const cleanEmail = String(req.body?.email || "").trim().toLowerCase();
     const code = String(req.body?.code || "").trim();
     const newPassword = String(req.body?.newPassword || "");
@@ -1067,35 +1115,153 @@ app.post("/api/auth/reset-password", async (req, res) => {
 
 // GET /api/auth/my-bookings (Protected — returns ONLY authenticated customer's actual bookings)
 app.get("/api/auth/my-bookings", async (req, res) => {
-  const user = await resolveAuthenticatedUser(req);
-  if (!user) {
-    return res.status(401).json({ error: "Authentication required. Please log in to view your bookings." });
-  }
+  try {
+    const user = await resolveAuthenticatedUser(req);
+    if (!user) {
+      return res.status(401).json({ error: "Authentication required. Please log in to view your bookings." });
+    }
 
-  if (pool) {
-    try {
+    if (pool) {
       const result = await pool.query(
         `SELECT id, booking_reference, vehicle_slug, vehicle_name,
-                pickup_location, drop_location, pickup_date, return_date,
-                pickup_time, return_time, rental_days, included_km, extra_km_rate,
+                pickup_location, drop_location, pickup_address, drop_address,
+                pickup_date, return_date, pickup_time, return_time,
+                rental_days, included_km, extra_km_rate,
                 base_rental, additional_charges, tax_rate_percent, tax_amount,
                 total_rental_payable, estimated_rental, security_deposit_amount,
-                security_deposit_note, status, payment_status, created_at
+                security_deposit_note, whatsapp_message, status, payment_status, created_at
          FROM bookings
          WHERE customer_id = $1 OR LOWER(customer_email) = $2
          ORDER BY created_at DESC`,
         [user.id, user.email.toLowerCase()]
       );
       return res.json({ bookings: result.rows });
-    } catch (err) {
-      console.warn("[GET /api/auth/my-bookings] Fallback:", err.message);
     }
-  }
 
-  const mine = fallbackBookings.filter(
-    (b) => b.customer_id === user.id || String(b.customer_email || "").toLowerCase() === user.email.toLowerCase()
-  );
-  res.json({ bookings: mine });
+    const mine = fallbackBookings.filter(
+      (b) => b.customer_id === user.id || String(b.customer_email || "").toLowerCase() === user.email.toLowerCase()
+    );
+    res.json({ bookings: mine });
+  } catch (err) {
+    console.error("[GET /api/auth/my-bookings]", err.message);
+    res.status(503).json({ error: "Unable to load your bookings right now. Please try again shortly." });
+  }
+});
+
+// PATCH /api/auth/profile (Protected — customer updates ONLY their own contact profile)
+app.patch("/api/auth/profile", async (req, res) => {
+  try {
+    const user = await resolveAuthenticatedUser(req);
+    if (!user) {
+      return res.status(401).json({ error: "Authentication required. Please log in to update your profile." });
+    }
+
+    const fullName = String(req.body?.fullName ?? user.fullName ?? "").trim();
+    const phone = String(req.body?.phone ?? user.phone ?? "").trim();
+    const city = String(req.body?.city ?? user.city ?? "Lucknow").trim().slice(0, 50);
+    const state = String(req.body?.state ?? user.state ?? "Uttar Pradesh").trim().slice(0, 50);
+
+    const contactCheck = validateCustomerDetails({
+      customerName: fullName,
+      customerEmail: user.email,
+      customerPhone: phone,
+    });
+    if (!contactCheck.valid) {
+      return res.status(400).json({ error: contactCheck.error });
+    }
+
+    if (pool) {
+      const result = await pool.query(
+        `UPDATE customers
+         SET full_name = $2, phone = $3, city = $4, state = $5, updated_at = NOW()
+         WHERE id = $1
+         RETURNING id, full_name, email, phone, role, kyc_verified, city, state, created_at`,
+        [user.id, contactCheck.name, contactCheck.phone, city || "Lucknow", state || "Uttar Pradesh"]
+      );
+      if (result.rows.length === 0) {
+        return res.status(404).json({ error: "Customer account not found." });
+      }
+      return res.json({
+        success: true,
+        user: sanitizeUser(result.rows[0]),
+        message: "Profile updated successfully.",
+      });
+    }
+
+    const existing = fallbackCustomers.find((c) => c.id === user.id);
+    if (!existing) {
+      return res.status(404).json({ error: "Customer account not found." });
+    }
+    existing.full_name = contactCheck.name;
+    existing.phone = contactCheck.phone;
+    existing.city = city || "Lucknow";
+    existing.state = state || "Uttar Pradesh";
+    res.json({ success: true, user: sanitizeUser(existing), message: "Profile updated successfully." });
+  } catch (err) {
+    console.error("[PATCH /api/auth/profile]", err.message);
+    res.status(503).json({ error: "Unable to update profile right now. Please try again." });
+  }
+});
+
+// POST /api/auth/my-bookings/:reference/cancel (Protected — customer cancels ONLY their own eligible booking)
+app.post("/api/auth/my-bookings/:reference/cancel", async (req, res) => {
+  try {
+    const user = await resolveAuthenticatedUser(req);
+    if (!user) {
+      return res.status(401).json({ error: "Authentication required. Please log in to manage your bookings." });
+    }
+
+    const ref = String(req.params.reference || "").trim().toUpperCase();
+    if (!ref) {
+      return res.status(400).json({ error: "Booking reference is required." });
+    }
+
+    if (pool) {
+      const existing = await pool.query(
+        `SELECT id, booking_reference, status
+         FROM bookings
+         WHERE UPPER(booking_reference) = $1
+           AND (customer_id = $2 OR LOWER(customer_email) = $3)
+         LIMIT 1`,
+        [ref, user.id, user.email.toLowerCase()]
+      );
+      if (existing.rows.length === 0) {
+        return res.status(404).json({ error: "Booking not found in your account." });
+      }
+      const current = existing.rows[0];
+      if (!["enquiry", "pending", "confirmed"].includes(current.status)) {
+        return res.status(400).json({ error: `Bookings with status "${current.status}" cannot be cancelled online.` });
+      }
+      const updated = await pool.query(
+        `UPDATE bookings SET status = 'cancelled', updated_at = NOW()
+         WHERE id = $1
+         RETURNING id, booking_reference, status, updated_at`,
+        [current.id]
+      );
+      return res.json({
+        success: true,
+        booking: updated.rows[0],
+        message: "Booking cancelled and dates released.",
+      });
+    }
+
+    const found = fallbackBookings.find(
+      (b) =>
+        String(b.booking_reference).toUpperCase() === ref &&
+        (b.customer_id === user.id || String(b.customer_email || "").toLowerCase() === user.email.toLowerCase())
+    );
+    if (!found) {
+      return res.status(404).json({ error: "Booking not found in your account." });
+    }
+    if (!["enquiry", "pending", "confirmed"].includes(found.status)) {
+      return res.status(400).json({ error: `Bookings with status "${found.status}" cannot be cancelled online.` });
+    }
+    found.status = "cancelled";
+    res.json({ success: true, booking: found, message: "Booking cancelled and dates released." });
+  } catch (err) {
+    console.error("[POST /api/auth/my-bookings/:reference/cancel]", err.message);
+    res.status(503).json({ error: "Unable to cancel booking right now. Please try again." });
+  }
 });
 
 // GET /api/locations/reverse-geocode (Free OpenStreetMap Nominatim proxy — no API key required)
@@ -1203,7 +1369,7 @@ app.post("/api/pricing/quote", async (req, res) => {
     }
 
     const { vehicle } = await findVehicleBySlug(String(vehicleSlug));
-    if (!vehicle) {
+    if (!vehicle || !isVehiclePubliclyVisible(vehicle)) {
       return res.status(404).json({ error: "Selected vehicle was not found." });
     }
 
@@ -1284,8 +1450,10 @@ app.get("/api/vehicles", async (req, res) => {
       blockedSlugs = blocked.blockedSlugs;
     }
 
-    let resultList = allVehicles.map((v) => {
-      const baseAvailable = v.is_available !== false;
+    let resultList = allVehicles
+      .filter((v) => isVehiclePubliclyVisible(v))
+      .map((v) => {
+        const baseAvailable = v.is_available !== false;
       const hasConflict = window ? blockedIds.has(String(v.id)) || blockedSlugs.has(String(v.slug)) : false;
       const availableForDates = baseAvailable && !hasConflict;
       return {
@@ -1350,7 +1518,7 @@ app.get("/api/vehicles/:slug/availability", async (req, res) => {
     }
 
     const { vehicle } = await findVehicleBySlug(slug);
-    if (!vehicle) {
+    if (!vehicle || !isVehiclePubliclyVisible(vehicle)) {
       return res.status(404).json({ error: "Vehicle not found." });
     }
 
@@ -1382,7 +1550,7 @@ app.get("/api/vehicles/:slug/availability", async (req, res) => {
 app.get("/api/vehicles/:slug", async (req, res) => {
   try {
     const { vehicle } = await findVehicleBySlug(req.params.slug);
-    if (!vehicle) {
+    if (!vehicle || !isVehiclePubliclyVisible(vehicle)) {
       return res.status(404).json({ error: "Vehicle not found" });
     }
     res.json({ vehicle });
@@ -1392,34 +1560,77 @@ app.get("/api/vehicles/:slug", async (req, res) => {
   }
 });
 
-// POST /api/vehicles (Fleet Management: Add vehicle)
-app.post("/api/vehicles", async (req, res) => {
+// GET /api/admin/vehicles (Admin-only full fleet list including unpublished & pending vendor cars)
+app.get("/api/admin/vehicles", requireAdmin, async (req, res) => {
   try {
-    if (!req.body?.name) {
-      return res.status(400).json({ error: "Vehicle name is required" });
+    if (pool) {
+      const result = await pool.query(
+        `SELECT v.*, vn.business_name AS vendor_business_name, vn.owner_name AS vendor_owner_name
+         FROM vehicles v
+         LEFT JOIN vendors vn ON vn.id = v.vendor_id
+         ORDER BY v.created_at DESC, v.daily_price ASC`
+      );
+      return res.json({ vehicles: result.rows });
     }
-    const slug = req.body.slug || String(req.body.name).toLowerCase().replace(/[^a-z0-9]+/g, "-");
+    res.json({ vehicles: fallbackVehicles });
+  } catch (err) {
+    console.error("[GET /api/admin/vehicles]", err.message);
+    res.status(503).json({ error: "Unable to load admin fleet inventory." });
+  }
+});
+
+// POST /api/vehicles (Admin-only Fleet Management: Add vehicle)
+app.post("/api/vehicles", requireAdmin, async (req, res) => {
+  try {
+    const name = String(req.body?.name || "").trim();
+    if (name.length < 2 || name.length > 100) {
+      return res.status(400).json({ error: "Vehicle name is required (2–100 characters)." });
+    }
+    const dailyPrice = Number(req.body?.daily_price);
+    if (!Number.isFinite(dailyPrice) || dailyPrice <= 0) {
+      return res.status(400).json({ error: "Daily price must be a positive number." });
+    }
+    const seats = Number(req.body?.seats) || 5;
+    if (![4, 5, 6, 7].includes(seats)) {
+      return res.status(400).json({ error: "Seats must be 4, 5, 6, or 7." });
+    }
+
+    const baseSlug = String(req.body?.slug || name)
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "");
+    const slug = baseSlug || `vehicle-${uuidv4().slice(0, 6)}`;
+
     const newVehicle = {
       id: "v-" + uuidv4().slice(0, 6),
       slug,
-      name: String(req.body.name).trim(),
-      variant: req.body.variant || "Standard",
-      year: Number(req.body.year) || new Date().getFullYear(),
-      category: req.body.category || "SUV & Family",
-      body_type: req.body.body_type || "SUV",
-      fuel: req.body.fuel || "Diesel",
-      transmission: req.body.transmission || "Automatic",
-      seats: Number(req.body.seats) || 5,
-      daily_price: Number(req.body.daily_price) || 5000,
-      km_per_day: Number(req.body.km_per_day) || 220,
-      extra_km_rate: Number(req.body.extra_km_rate) || 20,
-      security_deposit: req.body.security_deposit != null ? Number(req.body.security_deposit) : null,
-      deposit_note: req.body.deposit_note || "To be discussed manually",
-      engine: req.body.engine || "2.0L Engine",
-      mileage: req.body.mileage || "15 km/l",
-      is_available: true,
-      is_featured: false,
-      image_primary: req.body.image_primary || "/images/vehicles/mahindra-scorpio-n/primary.jpg",
+      name,
+      variant: String(req.body?.variant || "Standard").trim(),
+      year: Number(req.body?.year) || new Date().getFullYear(),
+      category: String(req.body?.category || "SUV & Family").trim(),
+      body_type: String(req.body?.body_type || "SUV").trim(),
+      fuel: String(req.body?.fuel || "Diesel").trim(),
+      transmission: String(req.body?.transmission || "Automatic").trim(),
+      seats,
+      daily_price: dailyPrice,
+      km_per_day: Math.max(50, Number(req.body?.km_per_day) || 220),
+      extra_km_rate: Math.max(0, Number(req.body?.extra_km_rate) || 20),
+      security_deposit:
+        req.body?.security_deposit !== undefined && req.body?.security_deposit !== null && req.body?.security_deposit !== ""
+          ? Number(req.body.security_deposit)
+          : null,
+      deposit_note: String(req.body?.deposit_note || "To be discussed manually").trim(),
+      engine: String(req.body?.engine || "2.0L Engine").trim(),
+      mileage: String(req.body?.mileage || "15 km/l").trim(),
+      is_available: req.body?.is_available !== false,
+      is_published: req.body?.is_published !== false,
+      is_featured: Boolean(req.body?.is_featured),
+      ownership_type: "company",
+      approval_status: "approved",
+      image_primary: String(req.body?.image_primary || "/images/vehicles/mahindra-scorpio-n/primary.jpg").trim(),
+      image_rear: req.body?.image_rear ? String(req.body.image_rear).trim() : null,
+      image_side: req.body?.image_side ? String(req.body.image_side).trim() : null,
+      image_interior: req.body?.image_interior ? String(req.body.image_interior).trim() : null,
     };
 
     if (pool) {
@@ -1428,94 +1639,192 @@ app.post("/api/vehicles", async (req, res) => {
           `INSERT INTO vehicles (
             slug, name, variant, year, category, body_type, fuel, transmission, seats,
             daily_price, km_per_day, extra_km_rate, security_deposit, deposit_note,
-            engine, mileage, image_primary, is_available, is_featured
-          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
+            engine, mileage, image_primary, image_rear, image_side, image_interior,
+            is_available, is_featured, is_published, ownership_type, approval_status
+          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,'company','approved')
           RETURNING *`,
           [
             newVehicle.slug, newVehicle.name, newVehicle.variant, newVehicle.year,
             newVehicle.category, newVehicle.body_type, newVehicle.fuel, newVehicle.transmission,
             newVehicle.seats, newVehicle.daily_price, newVehicle.km_per_day, newVehicle.extra_km_rate,
             newVehicle.security_deposit, newVehicle.deposit_note, newVehicle.engine, newVehicle.mileage,
-            newVehicle.image_primary, newVehicle.is_available, newVehicle.is_featured,
+            newVehicle.image_primary, newVehicle.image_rear, newVehicle.image_side, newVehicle.image_interior,
+            newVehicle.is_available, newVehicle.is_featured, newVehicle.is_published,
           ]
         );
         return res.status(201).json({ success: true, vehicle: result.rows[0] });
       } catch (err) {
-        console.warn("[POST /api/vehicles] DB fallback:", err.message);
+        if (err.code === "23505") {
+          return res.status(409).json({ error: "A vehicle with this slug already exists." });
+        }
+        console.error("[POST /api/vehicles]", err.message);
+        return res.status(503).json({ error: "Unable to save vehicle right now." });
       }
     }
 
     fallbackVehicles.unshift(newVehicle);
     res.status(201).json({ success: true, vehicle: newVehicle });
   } catch (err) {
-    res.status(500).json({ error: "Failed to add vehicle" });
+    console.error("[POST /api/vehicles]", err.message);
+    res.status(500).json({ error: "Failed to add vehicle." });
   }
 });
 
-// PUT /api/vehicles/:slug (Fleet Management: Update vehicle pricing & availability)
-app.put("/api/vehicles/:slug", async (req, res) => {
-  const slug = req.params.slug;
+// PUT /api/vehicles/:slug (Admin-only Fleet Management: Full edit, pricing, publish & availability)
+app.put("/api/vehicles/:slug", requireAdmin, async (req, res) => {
+  try {
+    const slug = req.params.slug;
+    const b = req.body || {};
 
-  if (pool) {
-    try {
+    if (b.daily_price !== undefined && (!Number.isFinite(Number(b.daily_price)) || Number(b.daily_price) <= 0)) {
+      return res.status(400).json({ error: "Daily price must be a positive number." });
+    }
+    if (b.seats !== undefined && ![4, 5, 6, 7].includes(Number(b.seats))) {
+      return res.status(400).json({ error: "Seats must be 4, 5, 6, or 7." });
+    }
+
+    if (pool) {
       const result = await pool.query(
         `UPDATE vehicles SET
-          daily_price = COALESCE($2, daily_price),
-          km_per_day = COALESCE($3, km_per_day),
-          extra_km_rate = COALESCE($4, extra_km_rate),
-          is_available = COALESCE($5, is_available),
-          security_deposit = COALESCE($6, security_deposit),
-          deposit_note = COALESCE($7, deposit_note),
+          name = COALESCE($2, name),
+          variant = COALESCE($3, variant),
+          year = COALESCE($4, year),
+          category = COALESCE($5, category),
+          body_type = COALESCE($6, body_type),
+          fuel = COALESCE($7, fuel),
+          transmission = COALESCE($8, transmission),
+          seats = COALESCE($9, seats),
+          daily_price = COALESCE($10, daily_price),
+          km_per_day = COALESCE($11, km_per_day),
+          extra_km_rate = COALESCE($12, extra_km_rate),
+          is_available = COALESCE($13, is_available),
+          is_published = COALESCE($14, is_published),
+          is_featured = COALESCE($15, is_featured),
+          security_deposit = CASE WHEN $16::boolean THEN $17::numeric ELSE security_deposit END,
+          deposit_note = COALESCE($18, deposit_note),
+          engine = COALESCE($19, engine),
+          mileage = COALESCE($20, mileage),
+          image_primary = COALESCE($21, image_primary),
           updated_at = NOW()
         WHERE slug = $1 RETURNING *`,
         [
           slug,
-          req.body.daily_price !== undefined ? Number(req.body.daily_price) : null,
-          req.body.km_per_day !== undefined ? Number(req.body.km_per_day) : null,
-          req.body.extra_km_rate !== undefined ? Number(req.body.extra_km_rate) : null,
-          req.body.is_available !== undefined ? Boolean(req.body.is_available) : null,
-          req.body.security_deposit !== undefined ? Number(req.body.security_deposit) : null,
-          req.body.deposit_note ?? null,
+          b.name !== undefined ? String(b.name).trim() : null,
+          b.variant !== undefined ? String(b.variant).trim() : null,
+          b.year !== undefined ? Number(b.year) : null,
+          b.category !== undefined ? String(b.category).trim() : null,
+          b.body_type !== undefined ? String(b.body_type).trim() : null,
+          b.fuel !== undefined ? String(b.fuel).trim() : null,
+          b.transmission !== undefined ? String(b.transmission).trim() : null,
+          b.seats !== undefined ? Number(b.seats) : null,
+          b.daily_price !== undefined ? Number(b.daily_price) : null,
+          b.km_per_day !== undefined ? Number(b.km_per_day) : null,
+          b.extra_km_rate !== undefined ? Number(b.extra_km_rate) : null,
+          b.is_available !== undefined ? Boolean(b.is_available) : null,
+          b.is_published !== undefined ? Boolean(b.is_published) : null,
+          b.is_featured !== undefined ? Boolean(b.is_featured) : null,
+          b.security_deposit !== undefined,
+          b.security_deposit === null || b.security_deposit === "" ? null : Number(b.security_deposit),
+          b.deposit_note !== undefined ? String(b.deposit_note).trim() : null,
+          b.engine !== undefined ? String(b.engine).trim() : null,
+          b.mileage !== undefined ? String(b.mileage).trim() : null,
+          b.image_primary !== undefined ? String(b.image_primary).trim() : null,
         ]
       );
-      if (result.rows.length > 0) {
-        return res.json({ success: true, vehicle: result.rows[0] });
+      if (result.rows.length === 0) {
+        return res.status(404).json({ error: "Vehicle not found." });
       }
-    } catch (err) {
-      console.warn("[PUT /api/vehicles/:slug] DB fallback:", err.message);
+      return res.json({ success: true, vehicle: result.rows[0] });
     }
+
+    const index = fallbackVehicles.findIndex((v) => v.slug === slug);
+    if (index === -1) {
+      return res.status(404).json({ error: "Vehicle not found." });
+    }
+    fallbackVehicles[index] = {
+      ...fallbackVehicles[index],
+      ...b,
+      daily_price: b.daily_price !== undefined ? Number(b.daily_price) : fallbackVehicles[index].daily_price,
+      is_available: b.is_available !== undefined ? Boolean(b.is_available) : fallbackVehicles[index].is_available,
+      is_published: b.is_published !== undefined ? Boolean(b.is_published) : fallbackVehicles[index].is_published,
+    };
+    res.json({ success: true, vehicle: fallbackVehicles[index] });
+  } catch (err) {
+    console.error("[PUT /api/vehicles/:slug]", err.message);
+    res.status(503).json({ error: "Unable to update vehicle right now." });
   }
-
-  const index = fallbackVehicles.findIndex((v) => v.slug === slug);
-  if (index === -1) {
-    return res.status(404).json({ error: "Vehicle not found" });
-  }
-
-  fallbackVehicles[index] = {
-    ...fallbackVehicles[index],
-    ...req.body,
-    daily_price: req.body.daily_price !== undefined ? Number(req.body.daily_price) : fallbackVehicles[index].daily_price,
-    is_available: req.body.is_available !== undefined ? Boolean(req.body.is_available) : fallbackVehicles[index].is_available,
-  };
-
-  res.json({ success: true, vehicle: fallbackVehicles[index] });
 });
 
-// DELETE /api/vehicles/:slug
-app.delete("/api/vehicles/:slug", async (req, res) => {
-  const slug = req.params.slug;
-  if (pool) {
-    try {
-      await pool.query("UPDATE vehicles SET is_available = FALSE, updated_at = NOW() WHERE slug = $1", [slug]);
-    } catch (err) {
-      console.warn("[DELETE /api/vehicles/:slug] DB fallback:", err.message);
+// PATCH /api/admin/vehicles/:slug/approval (Admin-only approve/reject vendor-submitted vehicles)
+app.patch("/api/admin/vehicles/:slug/approval", requireAdmin, async (req, res) => {
+  try {
+    const { slug } = req.params;
+    const approvalStatus = String(req.body?.approval_status || "").trim();
+    const notes = req.body?.approval_notes !== undefined ? String(req.body.approval_notes).trim().slice(0, 500) : null;
+    if (!["approved", "rejected", "pending"].includes(approvalStatus)) {
+      return res.status(400).json({ error: "approval_status must be 'approved', 'rejected', or 'pending'." });
     }
+    const nextPublished =
+      approvalStatus === "approved"
+        ? req.body?.is_published !== undefined
+          ? Boolean(req.body.is_published)
+          : true
+        : false;
+
+    if (pool) {
+      const result = await pool.query(
+        `UPDATE vehicles
+         SET approval_status = $2,
+             is_published = $3,
+             approval_notes = COALESCE($4, approval_notes),
+             updated_at = NOW()
+         WHERE slug = $1
+         RETURNING *`,
+        [slug, approvalStatus, nextPublished, notes]
+      );
+      if (result.rows.length === 0) {
+        return res.status(404).json({ error: "Vehicle not found." });
+      }
+      return res.json({ success: true, vehicle: result.rows[0] });
+    }
+
+    const v = fallbackVehicles.find((item) => item.slug === slug);
+    if (!v) return res.status(404).json({ error: "Vehicle not found." });
+    v.approval_status = approvalStatus;
+    v.is_published = nextPublished;
+    res.json({ success: true, vehicle: v });
+  } catch (err) {
+    console.error("[PATCH /api/admin/vehicles/:slug/approval]", err.message);
+    res.status(503).json({ error: "Unable to update vehicle approval status." });
   }
-  const index = fallbackVehicles.findIndex((v) => v.slug === slug);
-  if (index !== -1) {
-    fallbackVehicles.splice(index, 1);
+});
+
+// DELETE /api/vehicles/:slug (Admin-only safe soft-unpublish & deactivate; preserves booking history)
+app.delete("/api/vehicles/:slug", requireAdmin, async (req, res) => {
+  try {
+    const slug = req.params.slug;
+    if (pool) {
+      const result = await pool.query(
+        `UPDATE vehicles
+         SET is_available = FALSE, is_published = FALSE, updated_at = NOW()
+         WHERE slug = $1
+         RETURNING id, slug, name, is_available, is_published`,
+        [slug]
+      );
+      if (result.rows.length === 0) {
+        return res.status(404).json({ error: "Vehicle not found." });
+      }
+      return res.json({ success: true, vehicle: result.rows[0], message: "Vehicle unpublished and deactivated." });
+    }
+    const index = fallbackVehicles.findIndex((v) => v.slug === slug);
+    if (index === -1) return res.status(404).json({ error: "Vehicle not found." });
+    fallbackVehicles[index].is_available = false;
+    fallbackVehicles[index].is_published = false;
+    res.json({ success: true, message: "Vehicle unpublished and deactivated." });
+  } catch (err) {
+    console.error("[DELETE /api/vehicles/:slug]", err.message);
+    res.status(503).json({ error: "Unable to deactivate vehicle." });
   }
-  res.json({ success: true, message: "Vehicle removed" });
 });
 
 // ============================================================================
@@ -1614,7 +1923,7 @@ app.post("/api/bookings", async (req, res) => {
 
         // Lock vehicle row to serialize simultaneous booking attempts for the same car
         const { vehicle } = await findVehicleBySlug(resolvedSlug, client, { forUpdate: true });
-        if (!vehicle) {
+        if (!vehicle || !isVehiclePubliclyVisible(vehicle)) {
           await client.query("ROLLBACK");
           return res.status(404).json({ error: "Selected vehicle was not found." });
         }
@@ -1645,18 +1954,24 @@ app.post("/api/bookings", async (req, res) => {
           config: txConfig,
         });
 
-        // Upsert customer safely without overwriting KYC fields
-        const customerResult = await client.query(
-          `INSERT INTO customers (full_name, email, phone)
-           VALUES ($1, $2, $3)
-           ON CONFLICT (email) DO UPDATE SET
-             full_name = EXCLUDED.full_name,
-             phone = COALESCE(EXCLUDED.phone, customers.phone),
-             updated_at = NOW()
-           RETURNING id`,
-          [customerCheck.name, customerCheck.email, customerCheck.phone]
-        );
-        const customerId = customerResult.rows[0]?.id || null;
+        // Resolve authenticated customer session (if logged in) without blocking guest bookings
+        const authUser = await resolveAuthenticatedUser(req).catch(() => null);
+        let customerId = authUser?.id || null;
+
+        if (!customerId) {
+          // Upsert guest customer safely without overwriting KYC fields or registered account profiles
+          const customerResult = await client.query(
+            `INSERT INTO customers (full_name, email, phone)
+             VALUES ($1, $2, $3)
+             ON CONFLICT (email) DO UPDATE SET
+               full_name = CASE WHEN customers.password_hash IS NULL THEN EXCLUDED.full_name ELSE customers.full_name END,
+               phone = CASE WHEN customers.password_hash IS NULL THEN COALESCE(EXCLUDED.phone, customers.phone) ELSE customers.phone END,
+               updated_at = NOW()
+             RETURNING id`,
+            [customerCheck.name, customerCheck.email, customerCheck.phone]
+          );
+          customerId = customerResult.rows[0]?.id || null;
+        }
 
         const bookingReference = generateBookingReference();
         const vehicleDisplayName = vehicle.variant ? `${vehicle.name} ${vehicle.variant}` : vehicle.name;
@@ -1963,45 +2278,118 @@ app.get("/api/bookings/:reference", async (req, res) => {
   });
 });
 
-// PATCH /api/bookings/:id/status (Update booking status; cancelling releases dates)
-app.patch("/api/bookings/:id/status", async (req, res) => {
-  const { id } = req.params;
-  const { status } = req.body || {};
-  const allowedStatuses = ["enquiry", "pending", "confirmed", "active", "completed", "cancelled"];
-  if (!allowedStatuses.includes(status)) {
-    return res.status(400).json({ error: `Invalid status. Allowed: ${allowedStatuses.join(", ")}` });
-  }
+// PATCH /api/bookings/:id/status (Admin-only status & payment status transition with overlap safety)
+const ALLOWED_BOOKING_TRANSITIONS = {
+  enquiry: ["pending", "confirmed", "cancelled"],
+  pending: ["confirmed", "cancelled"],
+  confirmed: ["active", "completed", "cancelled"],
+  active: ["completed", "cancelled"],
+  completed: [],
+  cancelled: [],
+};
 
-  if (pool) {
-    try {
-      const result = await pool.query(
-        `UPDATE bookings SET status = $2, updated_at = NOW()
-         WHERE id::text = $1 OR UPPER(booking_reference) = UPPER($1)
-         RETURNING id, booking_reference, status, updated_at`,
-        [id, status]
-      );
-      if (result.rows.length > 0) {
-        return res.json({ success: true, booking: result.rows[0] });
-      }
-    } catch (err) {
-      console.warn("[PATCH /api/bookings/:id/status] Fallback:", err.message);
+app.patch("/api/bookings/:id/status", requireAdmin, async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { status, payment_status } = req.body || {};
+    const allowedStatuses = ["enquiry", "pending", "confirmed", "active", "completed", "cancelled"];
+    const allowedPayments = ["pending_offline", "paid_cash", "paid_transfer"];
+
+    if (status !== undefined && !allowedStatuses.includes(status)) {
+      return res.status(400).json({ error: `Invalid status. Allowed: ${allowedStatuses.join(", ")}` });
     }
-  }
+    if (payment_status !== undefined && !allowedPayments.includes(payment_status)) {
+      return res.status(400).json({ error: `Invalid payment_status. Allowed: ${allowedPayments.join(", ")}` });
+    }
+    if (status === undefined && payment_status === undefined) {
+      return res.status(400).json({ error: "Provide status or payment_status to update." });
+    }
 
-  const found = fallbackBookings.find(
-    (b) => b.id === id || String(b.booking_reference).toUpperCase() === String(id).toUpperCase()
-  );
-  if (!found) {
-    return res.status(404).json({ error: "Booking not found." });
+    if (pool) {
+      const existing = await pool.query(
+        `SELECT id, booking_reference, status, payment_status
+         FROM bookings
+         WHERE id::text = $1 OR UPPER(booking_reference) = UPPER($1)
+         LIMIT 1`,
+        [id]
+      );
+      if (existing.rows.length === 0) {
+        return res.status(404).json({ error: "Booking not found." });
+      }
+      const current = existing.rows[0];
+      if (status !== undefined && status !== current.status) {
+        const permitted = ALLOWED_BOOKING_TRANSITIONS[current.status] || [];
+        if (!permitted.includes(status)) {
+          return res.status(400).json({
+            error: `Cannot transition booking from "${current.status}" to "${status}".`,
+          });
+        }
+      }
+
+      try {
+        const result = await pool.query(
+          `UPDATE bookings
+           SET status = COALESCE($2, status),
+               payment_status = COALESCE($3, payment_status),
+               updated_at = NOW()
+           WHERE id = $1
+           RETURNING id, booking_reference, status, payment_status, updated_at`,
+          [current.id, status ?? null, payment_status ?? null]
+        );
+        return res.json({ success: true, booking: result.rows[0] });
+      } catch (err) {
+        if (err.code === "23P01") {
+          return res.status(409).json({
+            error: "Cannot activate this booking because another reservation overlaps these dates.",
+            code: "BOOKING_CONFLICT",
+          });
+        }
+        throw err;
+      }
+    }
+
+    const found = fallbackBookings.find(
+      (b) => b.id === id || String(b.booking_reference).toUpperCase() === String(id).toUpperCase()
+    );
+    if (!found) return res.status(404).json({ error: "Booking not found." });
+    if (status !== undefined && status !== found.status) {
+      const permitted = ALLOWED_BOOKING_TRANSITIONS[found.status] || [];
+      if (!permitted.includes(status)) {
+        return res.status(400).json({
+          error: `Cannot transition booking from "${found.status}" to "${status}".`,
+        });
+      }
+      found.status = status;
+    }
+    if (payment_status !== undefined) found.payment_status = payment_status;
+    res.json({ success: true, booking: found });
+  } catch (err) {
+    console.error("[PATCH /api/bookings/:id/status]", err.message);
+    res.status(503).json({ error: "Unable to update booking status right now." });
   }
-  found.status = status;
-  res.json({ success: true, booking: found });
 });
 
-// GET /api/bookings (Dashboard list — never exposes private KYC documents)
-app.get("/api/bookings", async (req, res) => {
-  if (pool) {
-    try {
+// GET /api/bookings (Admin-only list with optional status & search filters — never exposes KYC)
+app.get("/api/bookings", requireAdmin, async (req, res) => {
+  try {
+    const statusFilter = String(req.query.status || "").trim().toLowerCase();
+    const search = String(req.query.search || "").trim().toLowerCase();
+
+    if (pool) {
+      const clauses = [];
+      const params = [];
+      if (statusFilter && statusFilter !== "all") {
+        params.push(statusFilter);
+        clauses.push(`status = $${params.length}`);
+      }
+      if (search) {
+        params.push(`%${search}%`);
+        const p = `$${params.length}`;
+        clauses.push(
+          `(LOWER(booking_reference) LIKE ${p} OR LOWER(customer_name) LIKE ${p} OR LOWER(customer_email) LIKE ${p} OR LOWER(customer_phone) LIKE ${p} OR LOWER(vehicle_name) LIKE ${p})`
+        );
+      }
+      const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
       const result = await pool.query(
         `SELECT id, booking_reference, customer_id, vehicle_id, vehicle_slug,
                 customer_name, customer_email, customer_phone, vehicle_name,
@@ -2011,79 +2399,368 @@ app.get("/api/bookings", async (req, res) => {
                 rental_days, included_km, estimated_rental, extra_km_rate,
                 base_rental, additional_charges, tax_rate_percent, tax_amount,
                 total_rental_payable, security_deposit_amount, security_deposit_note,
-                status, payment_status, created_at
-         FROM bookings ORDER BY created_at DESC`
+                pricing_breakdown, whatsapp_message, status, payment_status, created_at
+         FROM bookings ${whereSql} ORDER BY created_at DESC`,
+        params
       );
       return res.json({ bookings: result.rows });
-    } catch (err) {
-      console.warn("[GET /api/bookings] Fallback engaged:", err.message);
     }
+    res.json({ bookings: fallbackBookings });
+  } catch (err) {
+    console.error("[GET /api/bookings]", err.message);
+    res.status(503).json({ error: "Unable to load bookings right now." });
   }
-  res.json({ bookings: fallbackBookings });
 });
 
-// GET /api/customers (Explicitly excludes all private KYC document URLs & numbers)
-app.get("/api/customers", async (req, res) => {
-  if (pool) {
-    try {
+// GET /api/customers (Admin-only directory with aggregated booking stats — never exposes password_hash or KYC docs)
+app.get("/api/customers", requireAdmin, async (req, res) => {
+  try {
+    const search = String(req.query.search || "").trim().toLowerCase();
+    if (pool) {
+      const params = [];
+      let whereSql = "";
+      if (search) {
+        params.push(`%${search}%`);
+        whereSql = `WHERE LOWER(c.full_name) LIKE $1 OR LOWER(c.email) LIKE $1 OR LOWER(COALESCE(c.phone,'')) LIKE $1`;
+      }
       const result = await pool.query(
-        `SELECT id, full_name, email, phone, city, state, kyc_verified, created_at
-         FROM customers ORDER BY created_at DESC`
+        `SELECT c.id, c.full_name, c.email, c.phone, c.role,
+                COALESCE(c.account_status, 'active') AS account_status,
+                c.city, c.state, c.kyc_verified, c.created_at,
+                COUNT(b.id)::int AS booking_count,
+                COALESCE(SUM(CASE WHEN b.status <> 'cancelled' THEN COALESCE(b.total_rental_payable, b.estimated_rental) ELSE 0 END), 0)::numeric AS total_spend
+         FROM customers c
+         LEFT JOIN bookings b ON b.customer_id = c.id OR LOWER(b.customer_email) = LOWER(c.email)
+         ${whereSql}
+         GROUP BY c.id
+         ORDER BY c.created_at DESC`,
+        params
       );
       return res.json({ customers: result.rows });
-    } catch (err) {
-      console.warn("[GET /api/customers] Fallback engaged:", err.message);
     }
+    res.json({
+      customers: fallbackCustomers.map((c) => ({
+        id: c.id,
+        full_name: c.full_name,
+        email: c.email,
+        phone: c.phone,
+        role: c.role || "customer",
+        account_status: c.account_status || "active",
+        city: c.city,
+        state: c.state,
+        kyc_verified: Boolean(c.kyc_verified),
+        booking_count: 0,
+        total_spend: 0,
+        created_at: c.created_at,
+      })),
+    });
+  } catch (err) {
+    console.error("[GET /api/customers]", err.message);
+    res.status(503).json({ error: "Unable to load customers directory." });
   }
-  res.json({
-    customers: fallbackCustomers.map((c) => ({
-      id: c.id,
-      full_name: c.full_name,
-      email: c.email,
-      phone: c.phone,
-      city: c.city,
-      state: c.state,
-      kyc_verified: Boolean(c.kyc_verified),
-      created_at: c.created_at,
-    })),
-  });
 });
 
-// GET /api/stats (Real statistics — no fabricated offsets)
-app.get("/api/stats", async (req, res) => {
-  if (pool) {
-    try {
-      const [bookingsRes, vehiclesRes, customersRes] = await Promise.all([
-        pool.query(
-          `SELECT COUNT(*)::int AS count,
-                  COALESCE(SUM(COALESCE(total_rental_payable, estimated_rental)), 0)::numeric AS revenue
-           FROM bookings WHERE status <> 'cancelled'`
-        ),
-        pool.query("SELECT COUNT(*)::int AS active FROM vehicles WHERE is_available = TRUE"),
-        pool.query("SELECT COUNT(*)::int AS count FROM customers"),
-      ]);
-      return res.json({
-        totalBookings: bookingsRes.rows[0]?.count || 0,
-        totalRevenue: Number(bookingsRes.rows[0]?.revenue || 0),
-        activeFleet: vehiclesRes.rows[0]?.active || 0,
-        totalCustomers: customersRes.rows[0]?.count || 0,
-      });
-    } catch (err) {
-      console.warn("[GET /api/stats] Fallback engaged:", err.message);
+// GET /api/admin/customers/:id/bookings (Admin-only booking history for a specific customer)
+app.get("/api/admin/customers/:id/bookings", requireAdmin, async (req, res) => {
+  try {
+    const customerId = req.params.id;
+    if (pool) {
+      const custRes = await pool.query(
+        `SELECT id, full_name, email, phone, role, COALESCE(account_status, 'active') AS account_status,
+                city, state, kyc_verified, created_at
+         FROM customers WHERE id::text = $1 LIMIT 1`,
+        [customerId]
+      );
+      if (custRes.rows.length === 0) {
+        return res.status(404).json({ error: "Customer not found." });
+      }
+      const customer = custRes.rows[0];
+      const bookRes = await pool.query(
+        `SELECT id, booking_reference, vehicle_name, pickup_location, drop_location,
+                pickup_address, drop_address, pickup_date, return_date, pickup_time, return_time,
+                rental_days, total_rental_payable, estimated_rental, status, payment_status, created_at
+         FROM bookings
+         WHERE customer_id = $1 OR LOWER(customer_email) = LOWER($2)
+         ORDER BY created_at DESC`,
+        [customer.id, customer.email]
+      );
+      return res.json({ customer, bookings: bookRes.rows });
     }
+    res.json({ customer: null, bookings: [] });
+  } catch (err) {
+    console.error("[GET /api/admin/customers/:id/bookings]", err.message);
+    res.status(503).json({ error: "Unable to load customer booking history." });
   }
+});
 
-  const validBookings = fallbackBookings.filter((b) => b.status !== "cancelled");
-  const totalRevenue = validBookings.reduce(
-    (sum, b) => sum + (Number(b.total_rental_payable ?? b.estimated_rental) || 0),
-    0
-  );
-  res.json({
-    totalBookings: validBookings.length,
-    totalRevenue,
-    activeFleet: fallbackVehicles.filter((v) => v.is_available).length,
-    totalCustomers: fallbackCustomers.length,
-  });
+// PATCH /api/admin/customers/:id/status (Admin-only suspend/reactivate customer; revokes sessions on suspend)
+app.patch("/api/admin/customers/:id/status", requireAdmin, async (req, res) => {
+  try {
+    const targetId = req.params.id;
+    const nextStatus = String(req.body?.account_status || "").trim();
+    if (!["active", "suspended"].includes(nextStatus)) {
+      return res.status(400).json({ error: "account_status must be 'active' or 'suspended'." });
+    }
+    if (String(req.adminUser.id) === String(targetId) && nextStatus === "suspended") {
+      return res.status(400).json({ error: "You cannot suspend your own active admin account." });
+    }
+
+    if (pool) {
+      const result = await pool.query(
+        `UPDATE customers
+         SET account_status = $2, updated_at = NOW()
+         WHERE id::text = $1
+         RETURNING id, full_name, email, role, account_status`,
+        [targetId, nextStatus]
+      );
+      if (result.rows.length === 0) {
+        return res.status(404).json({ error: "Customer not found." });
+      }
+      if (nextStatus === "suspended") {
+        await pool.query(
+          "UPDATE auth_sessions SET revoked_at = NOW() WHERE customer_id = $1 AND revoked_at IS NULL",
+          [result.rows[0].id]
+        );
+      }
+      return res.json({ success: true, customer: result.rows[0] });
+    }
+    res.status(404).json({ error: "Customer not found." });
+  } catch (err) {
+    console.error("[PATCH /api/admin/customers/:id/status]", err.message);
+    res.status(503).json({ error: "Unable to update customer account status." });
+  }
+});
+
+// GET /api/admin/vendors (Admin-only vendor applications & profiles)
+app.get("/api/admin/vendors", requireAdmin, async (req, res) => {
+  try {
+    if (pool) {
+      const result = await pool.query(
+        `SELECT vn.*,
+                COUNT(v.id)::int AS vehicle_count,
+                COUNT(v.id) FILTER (WHERE v.approval_status = 'pending')::int AS pending_vehicle_count
+         FROM vendors vn
+         LEFT JOIN vehicles v ON v.vendor_id = vn.id
+         GROUP BY vn.id
+         ORDER BY
+           CASE vn.status WHEN 'pending' THEN 0 WHEN 'approved' THEN 1 ELSE 2 END,
+           vn.created_at DESC`
+      );
+      return res.json({ vendors: result.rows });
+    }
+    res.json({ vendors: [] });
+  } catch (err) {
+    console.error("[GET /api/admin/vendors]", err.message);
+    res.status(503).json({ error: "Unable to load vendor applications." });
+  }
+});
+
+// PATCH /api/admin/vendors/:id/status (Admin-only approve, reject, or suspend vendor application)
+app.patch("/api/admin/vendors/:id/status", requireAdmin, async (req, res) => {
+  try {
+    const vendorId = req.params.id;
+    const nextStatus = String(req.body?.status || "").trim();
+    const reason = req.body?.rejection_reason !== undefined ? String(req.body.rejection_reason).trim().slice(0, 500) : null;
+    if (!["approved", "rejected", "suspended", "pending"].includes(nextStatus)) {
+      return res.status(400).json({ error: "status must be 'approved', 'rejected', 'suspended', or 'pending'." });
+    }
+
+    if (pool) {
+      const client = await pool.connect();
+      try {
+        await client.query("BEGIN");
+        const upd = await client.query(
+          `UPDATE vendors
+           SET status = $2::varchar,
+               rejection_reason = CASE WHEN $2::text IN ('rejected','suspended') THEN COALESCE($3::text, rejection_reason) ELSE NULL END,
+               reviewed_by = $4,
+               reviewed_at = NOW(),
+               updated_at = NOW()
+           WHERE id::text = $1
+           RETURNING *`,
+          [vendorId, nextStatus, reason, req.adminUser.id]
+        );
+        if (upd.rows.length === 0) {
+          await client.query("ROLLBACK");
+          return res.status(404).json({ error: "Vendor not found." });
+        }
+        const vendor = upd.rows[0];
+
+        if (nextStatus === "approved" && vendor.customer_id) {
+          await client.query(
+            `UPDATE customers SET role = CASE WHEN role = 'admin' THEN 'admin' ELSE 'vendor' END, updated_at = NOW()
+             WHERE id = $1`,
+            [vendor.customer_id]
+          );
+        } else if (nextStatus === "rejected" || nextStatus === "suspended") {
+          // Ensure unapproved/suspended vendor vehicles are unpublished from public catalog
+          await client.query(
+            `UPDATE vehicles SET is_published = FALSE, updated_at = NOW() WHERE vendor_id = $1`,
+            [vendor.id]
+          );
+        }
+
+        await client.query("COMMIT");
+        return res.json({ success: true, vendor });
+      } catch (err) {
+        await client.query("ROLLBACK").catch(() => {});
+        throw err;
+      } finally {
+        client.release();
+      }
+    }
+    res.status(404).json({ error: "Vendor not found." });
+  } catch (err) {
+    console.error("[PATCH /api/admin/vendors/:id/status]", err.message);
+    res.status(503).json({ error: "Unable to update vendor status." });
+  }
+});
+
+// PUT /api/admin/pricing-config (Admin-only business pricing & booking policy settings)
+app.put("/api/admin/pricing-config", requireAdmin, async (req, res) => {
+  try {
+    const b = req.body || {};
+    const taxLabel = String(b.tax_label ?? "GST").trim().slice(0, 50) || "GST";
+    const taxRate = Number(b.tax_rate_percent ?? 0);
+    const airportFee = Number(b.airport_pickup_fee ?? 0);
+    const outstationFee = Number(b.outstation_drop_fee ?? 0);
+    const graceHours = Math.round(Number(b.grace_period_hours ?? 2));
+    const bufferHours = Math.round(Number(b.buffer_hours_between_bookings ?? 2));
+    const minHours = Math.round(Number(b.min_booking_hours ?? 4));
+    const maxDays = Math.round(Number(b.max_booking_days ?? 90));
+
+    if (!Number.isFinite(taxRate) || taxRate < 0 || taxRate > 100) {
+      return res.status(400).json({ error: "Tax rate must be between 0 and 100%." });
+    }
+    if (!Number.isFinite(airportFee) || airportFee < 0 || !Number.isFinite(outstationFee) || outstationFee < 0) {
+      return res.status(400).json({ error: "Fees must be 0 or greater." });
+    }
+    if (!Number.isFinite(graceHours) || graceHours < 0 || graceHours > 12) {
+      return res.status(400).json({ error: "Grace period must be between 0 and 12 hours." });
+    }
+    if (!Number.isFinite(bufferHours) || bufferHours < 0 || bufferHours > 24) {
+      return res.status(400).json({ error: "Turnaround buffer must be between 0 and 24 hours." });
+    }
+    if (!Number.isFinite(minHours) || minHours < 1 || !Number.isFinite(maxDays) || maxDays < 1) {
+      return res.status(400).json({ error: "Booking duration limits must be at least 1." });
+    }
+
+    if (pool) {
+      const result = await pool.query(
+        `INSERT INTO pricing_config (
+           id, tax_label, tax_rate_percent, airport_pickup_fee, outstation_drop_fee,
+           grace_period_hours, buffer_hours_between_bookings, min_booking_hours, max_booking_days, updated_at
+         ) VALUES ('default', $1, $2, $3, $4, $5, $6, $7, $8, NOW())
+         ON CONFLICT (id) DO UPDATE SET
+           tax_label = EXCLUDED.tax_label,
+           tax_rate_percent = EXCLUDED.tax_rate_percent,
+           airport_pickup_fee = EXCLUDED.airport_pickup_fee,
+           outstation_drop_fee = EXCLUDED.outstation_drop_fee,
+           grace_period_hours = EXCLUDED.grace_period_hours,
+           buffer_hours_between_bookings = EXCLUDED.buffer_hours_between_bookings,
+           min_booking_hours = EXCLUDED.min_booking_hours,
+           max_booking_days = EXCLUDED.max_booking_days,
+           updated_at = NOW()
+         RETURNING *`,
+        [taxLabel, taxRate, airportFee, outstationFee, graceHours, bufferHours, minHours, maxDays]
+      );
+      return res.json({ success: true, config: result.rows[0] });
+    }
+    res.status(503).json({ error: "Database connection required to persist pricing configuration." });
+  } catch (err) {
+    console.error("[PUT /api/admin/pricing-config]", err.message);
+    res.status(503).json({ error: "Unable to save pricing settings." });
+  }
+});
+
+// GET /api/stats (Admin-only real database-backed statistics — zero fabricated numbers)
+app.get("/api/stats", requireAdmin, async (req, res) => {
+  try {
+    if (pool) {
+      const [bookingsRes, vehiclesRes, customersRes, vendorsRes] = await Promise.all([
+        pool.query(
+          `SELECT
+             COUNT(*)::int AS total_bookings,
+             COUNT(*) FILTER (WHERE status IN ('enquiry', 'pending'))::int AS pending_bookings,
+             COUNT(*) FILTER (WHERE status IN ('confirmed', 'active'))::int AS confirmed_bookings,
+             COUNT(*) FILTER (WHERE status = 'completed')::int AS completed_bookings,
+             COUNT(*) FILTER (WHERE status = 'cancelled')::int AS cancelled_bookings,
+             COALESCE(SUM(CASE WHEN status <> 'cancelled' THEN COALESCE(total_rental_payable, estimated_rental) ELSE 0 END), 0)::numeric AS total_revenue,
+             COALESCE(SUM(CASE WHEN status <> 'cancelled' AND payment_status IN ('paid_cash', 'paid_transfer') THEN COALESCE(total_rental_payable, estimated_rental) ELSE 0 END), 0)::numeric AS paid_revenue,
+             COALESCE(SUM(CASE WHEN status <> 'cancelled' AND payment_status = 'pending_offline' THEN COALESCE(total_rental_payable, estimated_rental) ELSE 0 END), 0)::numeric AS pending_revenue
+           FROM bookings`
+        ),
+        pool.query(
+          `SELECT
+             COUNT(*)::int AS total_vehicles,
+             COUNT(*) FILTER (WHERE is_available = TRUE AND is_published = TRUE AND approval_status = 'approved')::int AS available_vehicles,
+             COUNT(*) FILTER (WHERE is_available = FALSE OR is_published = FALSE)::int AS unavailable_vehicles,
+             COUNT(*) FILTER (WHERE approval_status = 'pending')::int AS pending_vehicles
+           FROM vehicles`
+        ),
+        pool.query("SELECT COUNT(*)::int AS count FROM customers"),
+        pool.query(
+          `SELECT
+             COUNT(*)::int AS total_vendors,
+             COUNT(*) FILTER (WHERE status = 'pending')::int AS pending_vendors,
+             COUNT(*) FILTER (WHERE status = 'approved')::int AS approved_vendors
+           FROM vendors`
+        ),
+      ]);
+
+      const b = bookingsRes.rows[0] || {};
+      const v = vehiclesRes.rows[0] || {};
+      const vn = vendorsRes.rows[0] || {};
+
+      return res.json({
+        totalBookings: b.total_bookings || 0,
+        pendingBookings: b.pending_bookings || 0,
+        confirmedBookings: b.confirmed_bookings || 0,
+        completedBookings: b.completed_bookings || 0,
+        cancelledBookings: b.cancelled_bookings || 0,
+        totalRevenue: Number(b.total_revenue || 0),
+        paidRevenue: Number(b.paid_revenue || 0),
+        pendingRevenue: Number(b.pending_revenue || 0),
+        totalVehicles: v.total_vehicles || 0,
+        activeFleet: v.available_vehicles || 0,
+        availableVehicles: v.available_vehicles || 0,
+        unavailableVehicles: v.unavailable_vehicles || 0,
+        pendingVehicles: v.pending_vehicles || 0,
+        totalCustomers: customersRes.rows[0]?.count || 0,
+        totalVendors: vn.total_vendors || 0,
+        pendingVendors: vn.pending_vendors || 0,
+        approvedVendors: vn.approved_vendors || 0,
+      });
+    }
+
+    const validBookings = fallbackBookings.filter((b) => b.status !== "cancelled");
+    const totalRevenue = validBookings.reduce(
+      (sum, b) => sum + (Number(b.total_rental_payable ?? b.estimated_rental) || 0),
+      0
+    );
+    res.json({
+      totalBookings: fallbackBookings.length,
+      pendingBookings: fallbackBookings.filter((b) => ["enquiry", "pending"].includes(b.status)).length,
+      confirmedBookings: fallbackBookings.filter((b) => ["confirmed", "active"].includes(b.status)).length,
+      completedBookings: fallbackBookings.filter((b) => b.status === "completed").length,
+      cancelledBookings: fallbackBookings.filter((b) => b.status === "cancelled").length,
+      totalRevenue,
+      paidRevenue: 0,
+      pendingRevenue: totalRevenue,
+      totalVehicles: fallbackVehicles.length,
+      activeFleet: fallbackVehicles.filter((v) => v.is_available).length,
+      availableVehicles: fallbackVehicles.filter((v) => v.is_available).length,
+      unavailableVehicles: fallbackVehicles.filter((v) => !v.is_available).length,
+      pendingVehicles: 0,
+      totalCustomers: fallbackCustomers.length,
+      totalVendors: 0,
+      pendingVendors: 0,
+      approvedVendors: 0,
+    });
+  } catch (err) {
+    console.error("[GET /api/stats]", err.message);
+    res.status(503).json({ error: "Unable to load dashboard statistics." });
+  }
 });
 
 // GET /api/services
@@ -2118,8 +2795,8 @@ app.get("/api/testimonials", async (req, res) => {
   res.json({ testimonials: fallbackTestimonials.filter((t) => t.is_published !== false) });
 });
 
-// POST /api/testimonials
-app.post("/api/testimonials", async (req, res) => {
+// POST /api/testimonials (Admin-only)
+app.post("/api/testimonials", requireAdmin, async (req, res) => {
   const { customerName, initials, quote, serviceCategory, location, rating, verifiedBooking } = req.body;
   if (!customerName || !quote || !serviceCategory || !location) {
     return res.status(400).json({ error: "Missing required testimonial fields" });
@@ -2170,8 +2847,8 @@ app.post("/api/testimonials", async (req, res) => {
   res.status(201).json({ success: true, testimonial: record });
 });
 
-// PUT /api/testimonials/:id
-app.put("/api/testimonials/:id", async (req, res) => {
+// PUT /api/testimonials/:id (Admin-only)
+app.put("/api/testimonials/:id", requireAdmin, async (req, res) => {
   const { id } = req.params;
   const { customerName, initials, quote, serviceCategory, location, rating, verifiedBooking, isSample } = req.body;
   const clampedRating = rating !== undefined ? Math.min(5, Math.max(1, Number(rating) || 5)) : undefined;
@@ -2232,8 +2909,8 @@ app.put("/api/testimonials/:id", async (req, res) => {
   res.json({ success: true, testimonial: fallbackTestimonials[idx] });
 });
 
-// DELETE /api/testimonials/:id
-app.delete("/api/testimonials/:id", async (req, res) => {
+// DELETE /api/testimonials/:id (Admin-only)
+app.delete("/api/testimonials/:id", requireAdmin, async (req, res) => {
   const { id } = req.params;
   if (pool) {
     try {

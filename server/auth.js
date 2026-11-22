@@ -121,6 +121,7 @@ export function sanitizeUser(row) {
     email: row.email,
     phone: row.phone || "",
     role: row.role || "customer",
+    accountStatus: row.account_status || "active",
     kycVerified: Boolean(row.kyc_verified),
     city: row.city || "Lucknow",
     state: row.state || "Uttar Pradesh",

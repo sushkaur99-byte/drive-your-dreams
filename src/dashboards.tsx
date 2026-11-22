@@ -12,13 +12,7 @@ import {
   Headphones,
   LogOut,
   Car,
-  Users,
   CreditCard,
-  BarChart3,
-  Settings,
-  Plus,
-  Edit2,
-  Trash2,
   CheckCircle2,
   MapPin,
   ShieldCheck,
@@ -26,19 +20,16 @@ import {
   ExternalLink,
   Phone,
   Sparkles,
-  Star,
   Menu,
   X,
 } from "lucide-react";
-import { sampleTestimonials, vehicles as defaultVehicles, type Testimonial, type Vehicle } from "./data";
+import { type Vehicle } from "./data";
 import {
   AnimatedCounter,
   LUXURY_EASE,
   SPRING_TACTILE,
   TACTILE_TAP,
   fadeUpVariant,
-  modalBackdropVariants,
-  modalPanelVariants,
   scaleRevealVariant,
   staggerContainer,
   tabContentVariants,
@@ -61,7 +52,7 @@ type PortalNavItem = {
   icon: ReactNode;
 };
 
-function PortalShell({
+export function PortalShell({
   portalSubtitle,
   avatarText,
   avatarClassName = "",
@@ -220,19 +211,32 @@ export function CustomerDashboard({
   onOpenLogin?: () => void;
 }) {
   const navigate = useNavigate();
-  const { user, loading: authLoading, logout } = useAuth();
+  const { user, loading: authLoading, logout, refreshSession } = useAuth();
   const [activeTab, setActiveTab] = useState<
     "dashboard" | "bookings" | "kyc" | "rewards" | "wallet" | "profile" | "support"
   >("dashboard");
   const [bookings, setBookings] = useState<any[]>([]);
+  const [cancellingRef, setCancellingRef] = useState<string | null>(null);
+  const [bookingActionNotice, setBookingActionNotice] = useState<string | null>(null);
+
+  // Real Profile Form State
+  const [profileName, setProfileName] = useState("");
+  const [profilePhone, setProfilePhone] = useState("");
+  const [profileCity, setProfileCity] = useState("Lucknow");
+  const [profileState, setProfileState] = useState("Uttar Pradesh");
+  const [profileSaving, setProfileSaving] = useState(false);
+  const [profileMessage, setProfileMessage] = useState<{ tone: "success" | "error"; text: string } | null>(null);
 
   useEffect(() => {
-    if (!user) {
-      setBookings([]);
-      return;
-    }
-    const controller = new AbortController();
-    fetch("/api/auth/my-bookings", { credentials: "include", signal: controller.signal })
+    if (!user) return;
+    setProfileName(user.fullName || "");
+    setProfilePhone(user.phone || "");
+    setProfileCity(user.city || "Lucknow");
+    setProfileState(user.state || "Uttar Pradesh");
+  }, [user]);
+
+  const loadMyBookings = (signal?: AbortSignal) => {
+    fetch("/api/auth/my-bookings", { credentials: "include", signal })
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (data?.bookings && Array.isArray(data.bookings)) {
@@ -242,8 +246,70 @@ export function CustomerDashboard({
       .catch((err) => {
         if (err?.name !== "AbortError") console.warn("Fetch bookings error:", err);
       });
+  };
+
+  useEffect(() => {
+    if (!user) {
+      setBookings([]);
+      return;
+    }
+    const controller = new AbortController();
+    loadMyBookings(controller.signal);
     return () => controller.abort();
   }, [user]);
+
+  async function handleCancelOwnBooking(bookingReference: string) {
+    if (cancellingRef) return;
+    setCancellingRef(bookingReference);
+    setBookingActionNotice(null);
+    try {
+      const res = await fetch(`/api/auth/my-bookings/${encodeURIComponent(bookingReference)}/cancel`, {
+        method: "POST",
+        credentials: "include",
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        setBookingActionNotice(data?.error || "Could not cancel this booking.");
+        return;
+      }
+      setBookingActionNotice(data?.message || "Booking cancelled and dates released.");
+      loadMyBookings();
+    } catch {
+      setBookingActionNotice("Network error while cancelling booking. Please try again.");
+    } finally {
+      setCancellingRef(null);
+    }
+  }
+
+  async function handleProfileSave(e: FormEvent) {
+    e.preventDefault();
+    setProfileSaving(true);
+    setProfileMessage(null);
+    try {
+      const res = await fetch("/api/auth/profile", {
+        method: "PATCH",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          fullName: profileName.trim(),
+          phone: profilePhone.trim(),
+          city: profileCity.trim(),
+          state: profileState.trim(),
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        setProfileMessage({ tone: "error", text: data?.error || "Unable to update profile." });
+        return;
+      }
+      await refreshSession();
+      setProfileMessage({ tone: "success", text: data?.message || "Profile updated and saved." });
+    } catch {
+      setProfileMessage({ tone: "error", text: "Network error while saving profile." });
+    } finally {
+      setProfileSaving(false);
+    }
+  }
 
   if (authLoading) {
     return (
@@ -283,7 +349,6 @@ export function CustomerDashboard({
 
   const customerName = user.fullName;
   const customerEmail = user.email;
-  const customerPhone = user.phone || "Not provided";
   const customerInitials = customerName
     .trim()
     .split(/\s+/)
@@ -466,53 +531,106 @@ export function CustomerDashboard({
               </div>
 
               {/* Upcoming Pickup Details Card */}
-              <motion.div
-                animate="visible"
-                className="dash-card dash-featured-booking"
-                initial="hidden"
-                variants={fadeUpVariant(18, 0.46)}
-              >
-                <div className="dash-card-header">
-                  <div>
-                    <span className="badge-gold">Upcoming Reserved Journey</span>
-                    <h3>BMW 520d Luxury Sedan</h3>
-                  </div>
-                  <span className="booking-status-tag status-confirmed">Confirmed</span>
-                </div>
-                <div className="dash-pickup-grid">
-                  <div className="dash-pickup-point">
-                    <MapPin size={18} className="text-gold" />
-                    <div>
-                      <span className="sub-label">Pickup Location</span>
-                      <strong>Chaudhary Charan Singh International Airport (Amausi), Lucknow</strong>
-                      <span className="time-label">Pickup Date: 24 Nov 2026 · 10:00 AM</span>
-                    </div>
-                  </div>
-                  <div className="dash-pickup-point">
-                    <MapPin size={18} className="text-burgundy" />
-                    <div>
-                      <span className="sub-label">Return Location</span>
-                      <strong>Hazratganj Downtown Handover, Lucknow</strong>
-                      <span className="time-label">Return Date: 26 Nov 2026 · 10:00 AM (2 Days)</span>
-                    </div>
-                  </div>
-                </div>
-                <div className="dash-pickup-footer">
-                  <div className="dash-pickup-specs">
-                    <span>Automatic</span> · <span>Diesel</span> · <span>Includes 400 km</span> · <span>Security Deposit: Handover Manual</span>
-                  </div>
-                  <a
-                    href="https://wa.me/916390000439?text=Hello%20DRIVE%20YOUR%20DREAMS%2C%20regarding%20my%20booking%20DYDLKO101."
-                    target="_blank"
-                    rel="noreferrer"
-                    className="button button--outline button--sm"
+              {/* Latest Reserved Journey (Real Customer Data Only) */}
+              {(() => {
+                const featuredBooking =
+                  bookings.find((b) => ["confirmed", "active", "pending", "enquiry"].includes(b.status)) || bookings[0];
+                if (!featuredBooking) {
+                  return (
+                    <motion.div
+                      animate="visible"
+                      className="dash-card dash-featured-booking"
+                      initial="hidden"
+                      variants={fadeUpVariant(18, 0.46)}
+                    >
+                      <div className="dash-card-header">
+                        <div>
+                          <span className="badge-gold">Ready for Your Next Drive</span>
+                          <h3>No Active Reservations Yet</h3>
+                        </div>
+                      </div>
+                      <p className="text-muted">
+                        Your confirmed Lucknow self-drive and chauffeur reservations will appear here automatically once booked.
+                      </p>
+                      <div className="dash-pickup-footer">
+                        <Link to="/fleet" className="button button--navy button--sm">
+                          <Car size={15} /> Explore Fleet &amp; Reserve
+                        </Link>
+                      </div>
+                    </motion.div>
+                  );
+                }
+                return (
+                  <motion.div
+                    animate="visible"
+                    className="dash-card dash-featured-booking"
+                    initial="hidden"
+                    variants={fadeUpVariant(18, 0.46)}
                   >
-                    Contact Handover Executive <ExternalLink size={14} />
-                  </a>
-                </div>
-              </motion.div>
+                    <div className="dash-card-header">
+                      <div>
+                        <span className="badge-gold">Reference: {featuredBooking.booking_reference}</span>
+                        <h3>{featuredBooking.vehicle_name}</h3>
+                      </div>
+                      <span className={`booking-status-tag status-${featuredBooking.status || "confirmed"}`}>
+                        {featuredBooking.status || "confirmed"}
+                      </span>
+                    </div>
+                    <div className="dash-pickup-grid">
+                      <div className="dash-pickup-point">
+                        <MapPin size={18} className="text-gold" />
+                        <div>
+                          <span className="sub-label">Pickup Location</span>
+                          <strong>{featuredBooking.pickup_location}</strong>
+                          {featuredBooking.pickup_address && (
+                            <span className="time-label">{featuredBooking.pickup_address}</span>
+                          )}
+                          <span className="time-label">
+                            Pickup: {String(featuredBooking.pickup_date).slice(0, 10)} · {featuredBooking.pickup_time}
+                          </span>
+                        </div>
+                      </div>
+                      <div className="dash-pickup-point">
+                        <MapPin size={18} className="text-burgundy" />
+                        <div>
+                          <span className="sub-label">Return Location</span>
+                          <strong>{featuredBooking.drop_location}</strong>
+                          {featuredBooking.drop_address && (
+                            <span className="time-label">{featuredBooking.drop_address}</span>
+                          )}
+                          <span className="time-label">
+                            Return: {String(featuredBooking.return_date).slice(0, 10)} · {featuredBooking.return_time} ({featuredBooking.rental_days || 1} day(s))
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                    <div className="dash-pickup-footer">
+                      <div className="dash-pickup-specs">
+                        <span>Includes {featuredBooking.included_km || 220} km</span> ·{" "}
+                        <span>
+                          Total: ₹{new Intl.NumberFormat("en-IN").format(Number(featuredBooking.total_rental_payable ?? featuredBooking.estimated_rental ?? 0))}
+                        </span>{" "}
+                        · <span>Deposit: {featuredBooking.security_deposit_note || "To be discussed manually"}</span>
+                      </div>
+                      <a
+                        href={
+                          featuredBooking.whatsapp_message ||
+                          `https://wa.me/916390000439?text=${encodeURIComponent(
+                            `Hello DRIVE YOUR DREAMS, regarding my booking ${featuredBooking.booking_reference}.`
+                          )}`
+                        }
+                        target="_blank"
+                        rel="noreferrer"
+                        className="button button--outline button--sm"
+                      >
+                        Contact Handover Executive <ExternalLink size={14} />
+                      </a>
+                    </div>
+                  </motion.div>
+                );
+              })()}
 
-              {/* Recent Booking History Table */}
+              {/* Recent Booking History Table (Real Customer Data Only) */}
               <motion.div
                 animate="visible"
                 className="dash-card"
@@ -533,35 +651,36 @@ export function CustomerDashboard({
                         <th>Vehicle</th>
                         <th>Dates</th>
                         <th>Pickup Point</th>
-                        <th>Estimated Amount</th>
+                        <th>Rental Amount</th>
                         <th>Status</th>
                       </tr>
                     </thead>
                     <tbody>
-                      <tr>
-                        <td><strong>DYDLKO101</strong></td>
-                        <td>BMW 520d (Luxury Sedan)</td>
-                        <td>24 Nov - 26 Nov 2026</td>
-                        <td>Lucknow Airport (Amausi)</td>
-                        <td><strong>₹51,998</strong></td>
-                        <td><span className="status-badge status-confirmed">Confirmed</span></td>
-                      </tr>
-                      <tr>
-                        <td><strong>DYDLKO102</strong></td>
-                        <td>Mahindra Scorpio N (7-Seater)</td>
-                        <td>28 Nov - 30 Nov 2026</td>
-                        <td>Gomti Nagar, Lucknow</td>
-                        <td><strong>₹16,500</strong></td>
-                        <td><span className="status-badge status-confirmed">Confirmed</span></td>
-                      </tr>
-                      <tr>
-                        <td><strong>DYDLKO099</strong></td>
-                        <td>Audi A6 Matrix</td>
-                        <td>12 Oct - 14 Oct 2026</td>
-                        <td>Taj Mahal Hotel, Gomti Nagar</td>
-                        <td><strong>₹59,998</strong></td>
-                        <td><span className="status-badge status-completed">Completed</span></td>
-                      </tr>
+                      {bookings.slice(0, 5).map((b) => (
+                        <tr key={b.id || b.booking_reference}>
+                          <td><strong>{b.booking_reference}</strong></td>
+                          <td>{b.vehicle_name}</td>
+                          <td>{String(b.pickup_date).slice(0, 10)} → {String(b.return_date).slice(0, 10)}</td>
+                          <td>{b.pickup_address || b.pickup_location}</td>
+                          <td>
+                            <strong>
+                              ₹{new Intl.NumberFormat("en-IN").format(Number(b.total_rental_payable ?? b.estimated_rental ?? 0))}
+                            </strong>
+                          </td>
+                          <td>
+                            <span className={`status-badge status-${b.status || "confirmed"}`}>
+                              {b.status || "confirmed"}
+                            </span>
+                          </td>
+                        </tr>
+                      ))}
+                      {bookings.length === 0 && (
+                        <tr>
+                          <td colSpan={6} className="text-muted">
+                            No bookings found for your account yet.
+                          </td>
+                        </tr>
+                      )}
                     </tbody>
                   </table>
                 </div>
@@ -589,13 +708,18 @@ export function CustomerDashboard({
                     + New Booking
                   </Link>
                 </div>
+                {bookingActionNotice && (
+                  <p className="doorstep-status doorstep-status--info" role="status" style={{ marginBottom: "0.75rem" }}>
+                    {bookingActionNotice}
+                  </p>
+                )}
                 <div className="dash-table-wrap">
                   <table className="dash-table">
                     <thead>
                       <tr>
                         <th>Booking Ref</th>
                         <th>Vehicle</th>
-                        <th>Pickup Location</th>
+                        <th>Pickup &amp; Drop</th>
                         <th>Dates &amp; Time</th>
                         <th>Duration</th>
                         <th>Total Amount</th>
@@ -608,40 +732,52 @@ export function CustomerDashboard({
                         <tr key={b.id || b.booking_reference}>
                           <td><strong>{b.booking_reference}</strong></td>
                           <td>{b.vehicle_name}</td>
-                          <td>{b.pickup_location}</td>
-                          <td>{b.pickup_date} {b.pickup_time}</td>
+                          <td>
+                            <div>{b.pickup_address || b.pickup_location}</div>
+                            {b.drop_address && b.drop_address !== b.pickup_address && (
+                              <small className="text-muted">Drop: {b.drop_address}</small>
+                            )}
+                          </td>
+                          <td>{String(b.pickup_date).slice(0, 10)} {b.pickup_time}</td>
                           <td>{b.rental_days || 1} day(s)</td>
-                          <td><strong>₹{new Intl.NumberFormat("en-IN").format(b.estimated_rental || 5000)}</strong></td>
+                          <td>
+                            <strong>
+                              ₹{new Intl.NumberFormat("en-IN").format(Number(b.total_rental_payable ?? b.estimated_rental ?? 0))}
+                            </strong>
+                          </td>
                           <td>
                             <span className={`status-badge status-${b.status || "confirmed"}`}>
                               {b.status || "confirmed"}
                             </span>
                           </td>
                           <td>
-                            <a
-                              href={b.whatsapp_message || "https://wa.me/916390000439"}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="dash-action-btn"
-                            >
-                              WhatsApp Dispatch
-                            </a>
+                            <div style={{ display: "flex", gap: "0.4rem", flexWrap: "wrap" }}>
+                              <a
+                                href={b.whatsapp_message || "https://wa.me/916390000439"}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="dash-action-btn"
+                              >
+                                WhatsApp
+                              </a>
+                              {["enquiry", "pending", "confirmed"].includes(b.status) && (
+                                <button
+                                  className="dash-action-btn"
+                                  disabled={cancellingRef === b.booking_reference}
+                                  onClick={() => handleCancelOwnBooking(b.booking_reference)}
+                                  type="button"
+                                >
+                                  {cancellingRef === b.booking_reference ? "Cancelling..." : "Cancel"}
+                                </button>
+                              )}
+                            </div>
                           </td>
                         </tr>
                       ))}
                       {bookings.length === 0 && (
                         <tr>
-                          <td><strong>DYDLKO101</strong></td>
-                          <td>BMW 520d</td>
-                          <td>CCS Airport Amausi</td>
-                          <td>24 Nov 2026 10:00 AM</td>
-                          <td>2 days</td>
-                          <td><strong>₹51,998</strong></td>
-                          <td><span className="status-badge status-confirmed">Confirmed</span></td>
-                          <td>
-                            <a href="https://wa.me/916390000439" target="_blank" rel="noreferrer" className="dash-action-btn">
-                              View Receipt
-                            </a>
+                          <td colSpan={8} className="text-muted">
+                            You have not made any reservations yet. Browse our Lucknow fleet to book your first drive.
                           </td>
                         </tr>
                       )}
@@ -779,28 +915,33 @@ export function CustomerDashboard({
               <div className="dash-card">
                 <div className="dash-card-header">
                   <div>
-                    <h3>Wallet &amp; Payment Accounts</h3>
-                    <p className="text-muted">Security deposit refunds and rental credits.</p>
+                    <h3>Wallet &amp; Payment Summary</h3>
+                    <p className="text-muted">Real rental charges and security deposit notes from your reservations.</p>
                   </div>
-                  <strong className="wallet-balance-amount">₹4,500.00</strong>
+                  <strong className="wallet-balance-amount">
+                    ₹{new Intl.NumberFormat("en-IN").format(totalSpent)}
+                  </strong>
                 </div>
 
                 <div className="wallet-transactions">
-                  <h4>Recent Transaction Statements</h4>
-                  <div className="trans-row">
-                    <div>
-                      <strong>Deposit Refund - Audi A6 Matrix</strong>
-                      <span className="text-muted">14 Oct 2026 · UPI Reference Ref: UPI/6290881</span>
-                    </div>
-                    <strong className="text-success">+ ₹15,000.00</strong>
-                  </div>
-                  <div className="trans-row">
-                    <div>
-                      <strong>Rental Payment - BMW 520d Handover</strong>
-                      <span className="text-muted">24 Nov 2026 · Bank Transfer</span>
-                    </div>
-                    <strong className="text-navy">- ₹51,998.00</strong>
-                  </div>
+                  <h4>Booking Payment Statements</h4>
+                  {bookings.length === 0 ? (
+                    <p className="text-muted">No booking payment records yet. Completed and active reservations will appear here.</p>
+                  ) : (
+                    bookings.map((b) => (
+                      <div className="trans-row" key={b.id || b.booking_reference}>
+                        <div>
+                          <strong>{b.vehicle_name} · {b.booking_reference}</strong>
+                          <span className="text-muted">
+                            {String(b.pickup_date).slice(0, 10)} · Payment: {b.payment_status || "pending_offline"} · Deposit: {b.security_deposit_note || "To be discussed manually"}
+                          </span>
+                        </div>
+                        <strong className="text-navy">
+                          ₹{new Intl.NumberFormat("en-IN").format(Number(b.total_rental_payable ?? b.estimated_rental ?? 0))}
+                        </strong>
+                      </div>
+                    ))
+                  )}
                 </div>
               </div>
             </motion.div>
@@ -820,29 +961,54 @@ export function CustomerDashboard({
                 <div className="dash-card-header">
                   <h3>Personal &amp; Contact Details</h3>
                 </div>
-                <form className="dash-form" onSubmit={(e) => { e.preventDefault(); alert("Profile updated successfully!"); }}>
+                <form className="dash-form" onSubmit={handleProfileSave}>
                   <div className="dash-form-row">
                     <label>
                       <span>Full Name</span>
-                      <input defaultValue={customerName} required />
+                      <input
+                        onChange={(e) => setProfileName(e.target.value)}
+                        required
+                        value={profileName}
+                      />
                     </label>
                     <label>
-                      <span>Email Address</span>
-                      <input defaultValue={customerEmail} type="email" required />
+                      <span>Email Address (Account ID)</span>
+                      <input disabled readOnly type="email" value={customerEmail} />
                     </label>
                   </div>
                   <div className="dash-form-row">
                     <label>
                       <span>Mobile Phone</span>
-                      <input defaultValue={customerPhone} required />
+                      <input
+                        onChange={(e) => setProfilePhone(e.target.value)}
+                        required
+                        value={profilePhone}
+                      />
                     </label>
                     <label>
                       <span>City of Residence</span>
-                      <input defaultValue="Lucknow, Uttar Pradesh" required />
+                      <input
+                        onChange={(e) => setProfileCity(e.target.value)}
+                        required
+                        value={profileCity}
+                      />
                     </label>
                   </div>
-                  <motion.button type="submit" className="button button--navy" whileTap={TACTILE_TAP}>
-                    Save Changes
+                  {profileMessage && (
+                    <p
+                      className={`doorstep-status doorstep-status--${profileMessage.tone}`}
+                      role={profileMessage.tone === "error" ? "alert" : "status"}
+                    >
+                      {profileMessage.text}
+                    </p>
+                  )}
+                  <motion.button
+                    className="button button--navy"
+                    disabled={profileSaving}
+                    type="submit"
+                    whileTap={TACTILE_TAP}
+                  >
+                    {profileSaving ? "Saving..." : "Save Changes"}
                   </motion.button>
                 </form>
               </div>
@@ -897,7 +1063,7 @@ export function CustomerDashboard({
 // ADMIN ANALYTICS CHARTS (Live Fleet & Operations Visualization)
 // ============================================================================
 
-function AdminAnalyticsCharts({
+export function AdminAnalyticsCharts({
   vehicles,
   totalRevenue,
   totalBookings,
@@ -940,30 +1106,30 @@ function AdminAnalyticsCharts({
 
   const operationalRatios = useMemo(() => {
     const total = Math.max(1, vehicles.length);
-    const availableCount = vehicles.filter((v) => (v as any).is_available !== false).length;
+    const availableCount = vehicles.filter((v) => (v as any).is_available !== false && (v as any).is_published !== false).length;
     const readyPct = Math.round((availableCount / total) * 100);
     const automaticCount = vehicles.filter((v) => v.transmission === "Automatic").length;
     const autoPct = Math.round((automaticCount / total) * 100);
-    const maintenanceCost = 64200;
-    const netMarginPct = totalRevenue > 0 ? Math.max(0, Math.min(100, Math.round(((totalRevenue - maintenanceCost) / totalRevenue) * 100))) : 92;
+    const publishedCount = vehicles.filter((v) => (v as any).is_published !== false).length;
+    const publishedPct = Math.round((publishedCount / total) * 100);
 
     return [
       {
         label: "Active Fleet Readiness",
-        detail: `${availableCount} of ${vehicles.length} vehicles available (${readyPct}%)`,
+        detail: `${availableCount} of ${vehicles.length} vehicles ready (${readyPct}%)`,
         pct: readyPct,
         color: "#3E2518",
       },
       {
-        label: "Automatic Flagship Composition",
-        detail: `${automaticCount} of ${vehicles.length} cars (${autoPct}%) · ${totalBookings} bookings`,
-        pct: autoPct,
+        label: "Published Catalog Coverage",
+        detail: `${publishedCount} of ${vehicles.length} published (${publishedPct}%)`,
+        pct: publishedPct,
         color: "#C9A15B",
       },
       {
-        label: "Net Operating Ratio",
-        detail: `Revenue ledger efficiency (${netMarginPct}%)`,
-        pct: netMarginPct,
+        label: "Automatic Transmission Share",
+        detail: `${automaticCount} of ${vehicles.length} cars (${autoPct}%) · ${totalBookings} bookings`,
+        pct: autoPct,
         color: "#7A2330",
       },
     ];
@@ -1040,1041 +1206,11 @@ function AdminAnalyticsCharts({
   );
 }
 
+export { AdminDashboard } from "./AdminDashboard";
+
 // ============================================================================
-// 2. ADMIN DASHBOARD
+// 2. ADMIN DASHBOARD (Implemented in src/AdminDashboard.tsx)
 // ============================================================================
-
-export function AdminDashboard() {
-  const [activeTab, setActiveTab] = useState<
-    "dashboard" | "bookings" | "fleet" | "testimonials" | "customers" | "payments" | "reports" | "settings"
-  >("dashboard");
-  const [vehicles, setVehicles] = useState<Vehicle[]>(defaultVehicles);
-  const [bookings, setBookings] = useState<any[]>([]);
-  const [testimonials, setTestimonials] = useState<Testimonial[]>(sampleTestimonials);
-  const [stats, setStats] = useState({
-    totalBookings: 128,
-    totalRevenue: 842500,
-    activeFleet: 13,
-    totalCustomers: 94,
-  });
-  const [editingVehicle, setEditingVehicle] = useState<Vehicle | null>(null);
-  const [newVehiclePrice, setNewVehiclePrice] = useState<number>(0);
-  const [showAddModal, setShowAddModal] = useState(false);
-  const [editingTestimonial, setEditingTestimonial] = useState<Testimonial | null>(null);
-  const [showTestimonialModal, setShowTestimonialModal] = useState(false);
-
-  useEffect(() => {
-    fetch("/api/stats")
-      .then((r) => r.json())
-      .then((data) => {
-        if (data) setStats(data);
-      })
-      .catch(() => {});
-
-    fetch("/api/bookings")
-      .then((r) => r.json())
-      .then((data) => {
-        if (data.bookings) setBookings(data.bookings);
-      })
-      .catch(() => {});
-
-    fetch("/api/testimonials")
-      .then((r) => r.json())
-      .then((data) => {
-        if (data?.testimonials && Array.isArray(data.testimonials)) {
-          setTestimonials(
-            data.testimonials.map((row: any) => ({
-              id: String(row.id),
-              customerName: String(row.customer_name ?? row.customerName),
-              initials: String(row.initials ?? "DY"),
-              quote: String(row.quote),
-              serviceCategory: String(row.service_category ?? row.serviceCategory),
-              location: String(row.location),
-              rating: Number(row.rating) || 5,
-              verifiedBooking: Boolean(row.verified_booking ?? row.verifiedBooking),
-              isSample: Boolean(row.is_sample ?? row.isSample),
-            }))
-          );
-        }
-      })
-      .catch(() => {});
-
-    fetch("/api/vehicles")
-      .then((r) => r.json())
-      .then((data) => {
-        if (data.vehicles && data.vehicles.length > 0) {
-          const mapped = data.vehicles.map((v: any) => ({
-            ...v,
-            dailyPrice: v.daily_price || v.dailyPrice || 5000,
-            kmPerDay: v.km_per_day || v.kmPerDay || 220,
-            extraKm: v.extra_km_rate || v.extraKm || 20,
-            bodyType: v.body_type || v.bodyType,
-          }));
-          setVehicles(mapped);
-        }
-      })
-      .catch(() => {});
-  }, []);
-
-  const handleUpdatePrice = async (slug: string) => {
-    try {
-      await fetch(`/api/vehicles/${slug}`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ daily_price: newVehiclePrice }),
-      });
-      setVehicles((prev) =>
-        prev.map((v) => (v.slug === slug ? { ...v, dailyPrice: newVehiclePrice } : v))
-      );
-      setEditingVehicle(null);
-    } catch {
-      alert("Updated in local interface");
-    }
-  };
-
-  const handleToggleAvailability = async (slug: string, current: boolean) => {
-    try {
-      await fetch(`/api/vehicles/${slug}`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ is_available: !current }),
-      });
-      setVehicles((prev) =>
-        prev.map((v) => (v.slug === slug ? { ...v, is_available: !current } as any : v))
-      );
-    } catch {}
-  };
-
-  const handleDeleteVehicle = async (slug: string) => {
-    if (confirm(`Remove vehicle ${slug} from active fleet catalog?`)) {
-      try {
-        await fetch(`/api/vehicles/${slug}`, { method: "DELETE" });
-        setVehicles((prev) => prev.filter((v) => v.slug !== slug));
-      } catch {
-        setVehicles((prev) => prev.filter((v) => v.slug !== slug));
-      }
-    }
-  };
-
-  const readyVehicleCount = vehicles.filter((v) => (v as any).is_available !== false).length;
-
-  return (
-    <PortalShell
-      activeTab={activeTab}
-      avatarClassName="bg-burgundy text-white"
-      avatarText="AD"
-      navItems={[
-        { id: "dashboard", label: "Dashboard", icon: <LayoutDashboard size={18} /> },
-        { id: "bookings", label: "Bookings", icon: <CalendarDays size={18} /> },
-        { id: "fleet", label: "Fleet Management", icon: <Car size={18} /> },
-        { id: "testimonials", label: "Testimonials", icon: <Star size={18} /> },
-        { id: "customers", label: "Customers", icon: <Users size={18} /> },
-        { id: "payments", label: "Payments & Accounts", icon: <CreditCard size={18} /> },
-        { id: "reports", label: "Reports & Analytics", icon: <BarChart3 size={18} /> },
-        { id: "settings", label: "Settings", icon: <Settings size={18} /> },
-      ]}
-      onSelectTab={(id) => setActiveTab(id as typeof activeTab)}
-      pillLayoutId="admin-sidebar-pill"
-      portalSubtitle="Admin Operations"
-      sidebarFooter={
-        <Link to="/" className="dash-logout-btn">
-          <LogOut size={16} /> <span>Exit to Website</span>
-        </Link>
-      }
-      userBadge={<span className="dash-role-badge">Super Admin</span>}
-      userCardClassName="admin-user"
-      userTitle="Fleet Administrator"
-    >
-        <header className="dash-topbar">
-          <div>
-            <span className="dash-eyebrow">OPERATIONS CONTROL · LUCKNOW HQ</span>
-            <AnimatePresence mode="wait">
-              <motion.h1
-                animate={{ opacity: 1, y: 0 }}
-                className="dash-title"
-                exit={{ opacity: 0, y: -4 }}
-                initial={{ opacity: 0, y: 6 }}
-                key={activeTab}
-                transition={{ duration: 0.2, ease: LUXURY_EASE }}
-              >
-                {activeTab === "dashboard" && "Fleet Executive Overview"}
-                {activeTab === "bookings" && "Dispatch & Booking Management"}
-                {activeTab === "fleet" && `Fleet Inventory Management (${vehicles.length} Vehicles)`}
-                {activeTab === "testimonials" && `Guest Testimonials & Reviews (${testimonials.length})`}
-                {activeTab === "customers" && "Customer Directory & KYC Approvals"}
-                {activeTab === "payments" && "Revenue & Settlement Ledger"}
-                {activeTab === "reports" && "Quarterly Revenue & Utilization"}
-                {activeTab === "settings" && "Platform Configuration"}
-              </motion.h1>
-            </AnimatePresence>
-          </div>
-          <div className="dash-top-actions">
-            {activeTab === "fleet" && (
-              <motion.button
-                className="button button--navy button--sm"
-                onClick={() => setShowAddModal(true)}
-                type="button"
-                whileHover={{ y: -1 }}
-                whileTap={TACTILE_TAP}
-              >
-                <Plus size={16} /> Add New Vehicle
-              </motion.button>
-            )}
-            {activeTab === "testimonials" && (
-              <motion.button
-                className="button button--navy button--sm"
-                onClick={() => {
-                  setEditingTestimonial(null);
-                  setShowTestimonialModal(true);
-                }}
-                type="button"
-                whileHover={{ y: -1 }}
-                whileTap={TACTILE_TAP}
-              >
-                <Plus size={16} /> Add Review
-              </motion.button>
-            )}
-            <Link to="/fleet" className="button button--outline button--sm">
-              Live Website View
-            </Link>
-          </div>
-        </header>
-
-        <AnimatePresence initial={false} mode="wait">
-          {/* Admin Tab 1: Dashboard Overview */}
-          {activeTab === "dashboard" && (
-            <motion.div
-              animate={{ opacity: 1, y: 0 }}
-              className="dash-view-content"
-              exit={{ opacity: 0, y: -6 }}
-              initial={{ opacity: 0, y: 8 }}
-              key="admin-dashboard"
-              transition={{ duration: 0.2, ease: LUXURY_EASE }}
-            >
-              {/* Overview Stats Cards */}
-              <div className="dash-metrics-grid">
-                <motion.div
-                  animate={{ opacity: 1, y: 0 }}
-                  className="dash-metric-card"
-                  initial={{ opacity: 0, y: 12 }}
-                  transition={{ duration: 0.28, delay: 0, ease: LUXURY_EASE }}
-                  whileHover={{ y: -3, transition: { duration: 0.2 } }}
-                >
-                  <div className="dash-metric-icon bg-navy-light">
-                    <CalendarDays size={22} className="text-navy" />
-                  </div>
-                  <div>
-                    <span className="dash-metric-label">Total Bookings</span>
-                    <strong className="dash-metric-val">
-                      <AnimatedCounter immediate value={stats.totalBookings} />
-                    </strong>
-                    <span className="dash-metric-hint text-success">↑ 14% this month</span>
-                  </div>
-                </motion.div>
-
-                <motion.div
-                  animate={{ opacity: 1, y: 0 }}
-                  className="dash-metric-card"
-                  initial={{ opacity: 0, y: 12 }}
-                  transition={{ duration: 0.28, delay: 0.04, ease: LUXURY_EASE }}
-                  whileHover={{ y: -3, transition: { duration: 0.2 } }}
-                >
-                  <div className="dash-metric-icon bg-gold-light">
-                    <CreditCard size={22} className="text-gold" />
-                  </div>
-                  <div>
-                    <span className="dash-metric-label">Total Revenue</span>
-                    <strong className="dash-metric-val">
-                      <AnimatedCounter formatIndian immediate prefix="₹" value={stats.totalRevenue} />
-                    </strong>
-                    <span className="dash-metric-hint text-success">↑ 18.2% YoY</span>
-                  </div>
-                </motion.div>
-
-                <motion.div
-                  animate={{ opacity: 1, y: 0 }}
-                  className="dash-metric-card"
-                  initial={{ opacity: 0, y: 12 }}
-                  transition={{ duration: 0.28, delay: 0.08, ease: LUXURY_EASE }}
-                  whileHover={{ y: -3, transition: { duration: 0.2 } }}
-                >
-                  <div className="dash-metric-icon bg-burgundy-light">
-                    <Car size={22} className="text-burgundy" />
-                  </div>
-                  <div>
-                    <span className="dash-metric-label">Active Fleet</span>
-                    <strong className="dash-metric-val">
-                      <AnimatedCounter immediate value={vehicles.length} />
-                    </strong>
-                    <span className="dash-metric-hint text-gold">
-                      {readyVehicleCount} ready, {Math.max(0, vehicles.length - readyVehicleCount)} standby
-                    </span>
-                  </div>
-                </motion.div>
-
-                <motion.div
-                  animate={{ opacity: 1, y: 0 }}
-                  className="dash-metric-card"
-                  initial={{ opacity: 0, y: 12 }}
-                  transition={{ duration: 0.28, delay: 0.12, ease: LUXURY_EASE }}
-                  whileHover={{ y: -3, transition: { duration: 0.2 } }}
-                >
-                  <div className="dash-metric-icon bg-green-light">
-                    <Users size={22} className="text-green" />
-                  </div>
-                  <div>
-                    <span className="dash-metric-label">Registered Customers</span>
-                    <strong className="dash-metric-val">
-                      <AnimatedCounter immediate value={stats.totalCustomers} />
-                    </strong>
-                    <span className="dash-metric-hint text-success">98% verified KYC</span>
-                  </div>
-                </motion.div>
-              </div>
-
-              {/* Live Animated Analytics Charts */}
-              <AdminAnalyticsCharts
-                totalBookings={stats.totalBookings}
-                totalRevenue={stats.totalRevenue}
-                vehicles={vehicles}
-              />
-
-              {/* Quick Actions & Recent Bookings */}
-              <div className="dash-card">
-                <div className="dash-card-header">
-                  <h3>Dispatch &amp; Recent Bookings Overview</h3>
-                  <button className="text-link" onClick={() => setActiveTab("bookings")} type="button">
-                    Manage all bookings →
-                  </button>
-                </div>
-                <div className="dash-table-wrap">
-                  <table className="dash-table">
-                    <thead>
-                      <tr>
-                        <th>Ref ID</th>
-                        <th>Customer Name</th>
-                        <th>Vehicle</th>
-                        <th>Pickup Date</th>
-                        <th>Rental Amount</th>
-                        <th>Payment</th>
-                        <th>Status</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      <tr>
-                        <td><strong>DYDLKO101</strong></td>
-                        <td>Aditya Mehrotra</td>
-                        <td>BMW 520d</td>
-                        <td>24 Nov 2026</td>
-                        <td>₹51,998</td>
-                        <td><span className="badge-paid">Paid</span></td>
-                        <td><span className="status-badge status-confirmed">Confirmed</span></td>
-                      </tr>
-                      <tr>
-                        <td><strong>DYDLKO102</strong></td>
-                        <td>Dr. Farah Naqvi</td>
-                        <td>Mahindra Scorpio N</td>
-                        <td>28 Nov 2026</td>
-                        <td>₹16,500</td>
-                        <td><span className="badge-pending">Pending</span></td>
-                        <td><span className="status-badge status-confirmed">Confirmed</span></td>
-                      </tr>
-                      <tr>
-                        <td><strong>DYDLKO103</strong></td>
-                        <td>Rajesh Singhania</td>
-                        <td>Audi A6 Matrix</td>
-                        <td>21 Nov 2026</td>
-                        <td>₹29,999</td>
-                        <td><span className="badge-paid">Paid</span></td>
-                        <td><span className="status-badge status-completed">Completed</span></td>
-                      </tr>
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            </motion.div>
-          )}
-
-          {/* Admin Tab 2: Bookings */}
-          {activeTab === "bookings" && (
-            <motion.div
-              animate="animate"
-              className="dash-view-content"
-              exit="exit"
-              initial="initial"
-              key="admin-bookings"
-              variants={tabContentVariants}
-            >
-              <div className="dash-card">
-                <div className="dash-card-header">
-                  <div>
-                    <h3>All Fleet Bookings &amp; Inquiries</h3>
-                    <p className="text-muted">Real-time booking records from database and WhatsApp concierge.</p>
-                  </div>
-                </div>
-                <div className="dash-table-wrap">
-                  <table className="dash-table">
-                    <thead>
-                      <tr>
-                        <th>Booking Ref</th>
-                        <th>Customer</th>
-                        <th>Phone</th>
-                        <th>Vehicle</th>
-                        <th>Pickup Point</th>
-                        <th>Dates</th>
-                        <th>Amount</th>
-                        <th>Status</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {bookings.map((b) => (
-                        <tr key={b.id || b.booking_reference}>
-                          <td><strong>{b.booking_reference}</strong></td>
-                          <td>{b.customer_name}</td>
-                          <td>{b.customer_phone}</td>
-                          <td>{b.vehicle_name}</td>
-                          <td>{b.pickup_location}</td>
-                          <td>{b.pickup_date}</td>
-                          <td><strong>₹{new Intl.NumberFormat("en-IN").format(b.estimated_rental || 5000)}</strong></td>
-                          <td>
-                            <span className={`status-badge status-${b.status || "confirmed"}`}>
-                              {b.status || "confirmed"}
-                            </span>
-                          </td>
-                        </tr>
-                      ))}
-                      {bookings.length === 0 && (
-                        <tr>
-                          <td><strong>DYDLKO101</strong></td>
-                          <td>Aditya Mehrotra</td>
-                          <td>+91 98765 43210</td>
-                          <td>BMW 520d</td>
-                          <td>Amausi Airport</td>
-                          <td>24 Nov - 26 Nov 2026</td>
-                          <td>₹51,998</td>
-                          <td><span className="status-badge status-confirmed">Confirmed</span></td>
-                        </tr>
-                      )}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            </motion.div>
-          )}
-
-          {/* Admin Tab 3: Fleet Management */}
-          {activeTab === "fleet" && (
-            <motion.div
-              animate="animate"
-              className="dash-view-content"
-              exit="exit"
-              initial="initial"
-              key="admin-fleet"
-              variants={tabContentVariants}
-            >
-              <div className="dash-card">
-                <div className="dash-card-header">
-                  <div>
-                    <h3>Complete Vehicle Fleet Inventory ({vehicles.length} Cars)</h3>
-                    <p className="text-muted">Live vehicle pricing, active status, and fleet specification control.</p>
-                  </div>
-                </div>
-
-                <div className="dash-table-wrap">
-                  <table className="dash-table">
-                    <thead>
-                      <tr>
-                        <th>Car Model</th>
-                        <th>Variant &amp; Year</th>
-                        <th>Category</th>
-                        <th>Fuel / Gear</th>
-                        <th>Seats</th>
-                        <th>Daily Price (₹)</th>
-                        <th>Availability</th>
-                        <th>Actions</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {vehicles.map((v) => (
-                        <tr key={v.slug}>
-                          <td>
-                            <strong>{v.name}</strong>
-                          </td>
-                          <td>{v.variant} ({v.year})</td>
-                          <td><span className="badge-tag">{v.category}</span></td>
-                          <td>{v.fuel} · {v.transmission}</td>
-                          <td>{v.seats} seats</td>
-                          <td>
-                            {editingVehicle?.slug === v.slug ? (
-                              <div className="price-edit-group">
-                                <input
-                                  type="number"
-                                  defaultValue={v.dailyPrice}
-                                  onChange={(e) => setNewVehiclePrice(Number(e.target.value))}
-                                  className="price-input-sm"
-                                />
-                                <button
-                                  className="button button--navy button--xs"
-                                  onClick={() => handleUpdatePrice(v.slug)}
-                                  type="button"
-                                >
-                                  Save
-                                </button>
-                              </div>
-                            ) : (
-                              <div className="price-display-group">
-                                <strong>₹{new Intl.NumberFormat("en-IN").format(v.dailyPrice)}</strong>
-                                <button
-                                  className="icon-action-btn"
-                                  onClick={() => {
-                                    setEditingVehicle(v);
-                                    setNewVehiclePrice(v.dailyPrice);
-                                  }}
-                                  title="Edit Price"
-                                  type="button"
-                                >
-                                  <Edit2 size={14} />
-                                </button>
-                              </div>
-                            )}
-                          </td>
-                          <td>
-                            <button
-                              className={`status-toggle-btn ${(v as any).is_available !== false ? "is-active" : "is-inactive"}`}
-                              onClick={() => handleToggleAvailability(v.slug, (v as any).is_available !== false)}
-                              type="button"
-                            >
-                              {(v as any).is_available !== false ? "Active (Available)" : "Maintenance"}
-                            </button>
-                          </td>
-                          <td>
-                            <button
-                              className="icon-action-btn text-danger"
-                              onClick={() => handleDeleteVehicle(v.slug)}
-                              title="Remove Vehicle"
-                              type="button"
-                            >
-                              <Trash2 size={16} />
-                            </button>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            </motion.div>
-          )}
-
-          {/* Admin Tab 3b: Testimonials Management */}
-          {activeTab === "testimonials" && (
-            <motion.div
-              animate="animate"
-              className="dash-view-content"
-              exit="exit"
-              initial="initial"
-              key="admin-testimonials"
-              variants={tabContentVariants}
-            >
-              <div className="dash-card">
-                <div className="dash-card-header">
-                  <div>
-                    <h3>Homepage "Journeys Remembered" Reviews</h3>
-                    <p className="text-muted">
-                      Replace sample preview placeholders with genuine verified guest reviews synced to the database.
-                    </p>
-                  </div>
-                </div>
-                <div className="dash-table-wrap">
-                  <table className="dash-table">
-                    <thead>
-                      <tr>
-                        <th>Customer</th>
-                        <th>Quote Preview</th>
-                        <th>Service &amp; Location</th>
-                        <th>Rating</th>
-                        <th>Badge / State</th>
-                        <th>Actions</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {testimonials.map((t) => (
-                        <tr key={t.id}>
-                          <td>
-                            <strong>{t.customerName}</strong>
-                            <br />
-                            <small className="text-muted">Initials: {t.initials}</small>
-                          </td>
-                          <td className="dash-testimonial-quote-cell">{t.quote}</td>
-                          <td>
-                            {t.serviceCategory}
-                            <br />
-                            <small className="text-muted">{t.location}</small>
-                          </td>
-                          <td>{t.rating} / 5 ★</td>
-                          <td>
-                            {t.isSample ? (
-                              <span className="testimonial-sample-pill">Sample Preview</span>
-                            ) : t.verifiedBooking ? (
-                              <span className="testimonial-verified">Verified Booking</span>
-                            ) : (
-                              <span className="status-badge status-completed">Published</span>
-                            )}
-                          </td>
-                          <td>
-                            <div className="price-display-group">
-                              <button
-                                className="icon-action-btn"
-                                onClick={() => {
-                                  setEditingTestimonial(t);
-                                  setShowTestimonialModal(true);
-                                }}
-                                title="Edit / Replace Review"
-                                type="button"
-                              >
-                                <Edit2 size={15} />
-                              </button>
-                              <button
-                                className="icon-action-btn text-danger"
-                                onClick={async () => {
-                                  try {
-                                    await fetch(`/api/testimonials/${t.id}`, { method: "DELETE" });
-                                  } catch {}
-                                  setTestimonials((prev) => prev.filter((item) => item.id !== t.id));
-                                }}
-                                title="Remove Review"
-                                type="button"
-                              >
-                                <Trash2 size={15} />
-                              </button>
-                            </div>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            </motion.div>
-          )}
-
-          {/* Admin Tab 4: Customers */}
-          {activeTab === "customers" && (
-            <motion.div
-              animate="animate"
-              className="dash-view-content"
-              exit="exit"
-              initial="initial"
-              key="admin-customers"
-              variants={tabContentVariants}
-            >
-              <div className="dash-card">
-                <div className="dash-card-header">
-                  <h3>Registered Customers Directory</h3>
-                  <p className="text-muted">Verified renters in Lucknow and outstation guests.</p>
-                </div>
-                <div className="dash-table-wrap">
-                  <table className="dash-table">
-                    <thead>
-                      <tr>
-                        <th>Customer Name</th>
-                        <th>Email</th>
-                        <th>Phone</th>
-                        <th>City</th>
-                        <th>KYC Status</th>
-                        <th>Total Bookings</th>
-                        <th>Total Spend</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      <tr>
-                        <td><strong>Aditya Mehrotra</strong></td>
-                        <td>aditya.mehrotra@example.com</td>
-                        <td>+91 98765 43210</td>
-                        <td>Lucknow, UP</td>
-                        <td><span className="badge-verified">Verified</span></td>
-                        <td>4 bookings</td>
-                        <td><strong>₹48,500</strong></td>
-                      </tr>
-                      <tr>
-                        <td><strong>Dr. Farah Naqvi</strong></td>
-                        <td>farah.naqvi@example.com</td>
-                        <td>+91 94150 12345</td>
-                        <td>Lucknow, UP</td>
-                        <td><span className="badge-verified">Verified</span></td>
-                        <td>2 bookings</td>
-                        <td><strong>₹23,500</strong></td>
-                      </tr>
-                      <tr>
-                        <td><strong>Rajesh Singhania</strong></td>
-                        <td>rajesh.singhania@corp.com</td>
-                        <td>+91 99887 76655</td>
-                        <td>New Delhi</td>
-                        <td><span className="badge-verified">Verified</span></td>
-                        <td>5 bookings</td>
-                        <td><strong>₹1,15,000</strong></td>
-                      </tr>
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            </motion.div>
-          )}
-
-          {/* Admin Tab 5: Payments, Reports & Settings */}
-          {(activeTab === "payments" || activeTab === "reports" || activeTab === "settings") && (
-            <motion.div
-              animate="animate"
-              className="dash-view-content"
-              exit="exit"
-              initial="initial"
-              key={`admin-${activeTab}`}
-              variants={tabContentVariants}
-            >
-              <AdminAnalyticsCharts
-                totalBookings={stats.totalBookings}
-                totalRevenue={stats.totalRevenue}
-                vehicles={vehicles}
-              />
-              <div className="dash-card">
-                <div className="dash-card-header">
-                  <h3>Financial Ledger &amp; Revenue Reports</h3>
-                  <p className="text-muted">Total Gross Billings: ₹8,42,500 · Active Deposit Escrow: ₹95,000</p>
-                </div>
-                <div className="dash-stats-summary-box">
-                  <div className="summary-col">
-                    <span>Gross Rental Revenue</span>
-                    <strong>
-                      <AnimatedCounter formatIndian immediate prefix="₹" value={842500} />
-                    </strong>
-                  </div>
-                  <div className="summary-col">
-                    <span>Fleet Maintenance Spend</span>
-                    <strong>
-                      <AnimatedCounter formatIndian immediate prefix="₹" value={64200} />
-                    </strong>
-                  </div>
-                  <div className="summary-col">
-                    <span>Net Operating Income</span>
-                    <strong className="text-success">
-                      <AnimatedCounter formatIndian immediate prefix="₹" value={778300} />
-                    </strong>
-                  </div>
-                </div>
-              </div>
-            </motion.div>
-          )}
-        </AnimatePresence>
-
-      {/* Add Vehicle Modal */}
-      <AnimatePresence>
-        {showAddModal && (
-          <motion.div
-            animate="animate"
-            className="modal-backdrop"
-            exit="exit"
-            initial="initial"
-            onClick={() => setShowAddModal(false)}
-            variants={modalBackdropVariants}
-          >
-            <motion.div
-              animate="animate"
-              className="modal-dialog"
-              exit="exit"
-              initial="initial"
-              onClick={(e) => e.stopPropagation()}
-              variants={modalPanelVariants}
-            >
-              <div className="modal-header">
-                <h3>Add New Fleet Vehicle</h3>
-                <button className="modal-close-btn" onClick={() => setShowAddModal(false)} type="button">×</button>
-              </div>
-              <form
-                className="dash-modal-form"
-                onSubmit={async (e: FormEvent<HTMLFormElement>) => {
-                  e.preventDefault();
-                  const formData = new FormData(e.currentTarget);
-                  const vehicleObj = {
-                    name: formData.get("name") as string,
-                    variant: formData.get("variant") as string,
-                    year: Number(formData.get("year")),
-                    category: formData.get("category") as any,
-                    fuel: formData.get("fuel") as any,
-                    transmission: formData.get("transmission") as any,
-                    seats: Number(formData.get("seats")) as any,
-                    daily_price: Number(formData.get("daily_price")),
-                    km_per_day: 220,
-                    extra_km_rate: 20,
-                    deposit: "To be discussed manually" as const,
-                  };
-                  try {
-                    const res = await fetch("/api/vehicles", {
-                      method: "POST",
-                      headers: { "Content-Type": "application/json" },
-                      body: JSON.stringify(vehicleObj),
-                    });
-                    const json = await res.json();
-                    if (json.vehicle) {
-                      setVehicles([
-                        {
-                          ...json.vehicle,
-                          dailyPrice: json.vehicle.daily_price,
-                          kmPerDay: json.vehicle.km_per_day,
-                          extraKm: json.vehicle.extra_km_rate,
-                        },
-                        ...vehicles,
-                      ]);
-                    }
-                  } catch {
-                    setVehicles([
-                      {
-                        ...vehicleObj,
-                        slug: vehicleObj.name.toLowerCase().replace(/\s+/g, "-"),
-                        dailyPrice: vehicleObj.daily_price,
-                        kmPerDay: 220,
-                        extraKm: 20,
-                      },
-                      ...vehicles,
-                    ]);
-                  }
-                  setShowAddModal(false);
-                }}
-              >
-                <div className="form-grid-2">
-                  <label>
-                    <span>Vehicle Name</span>
-                    <input name="name" placeholder="e.g. Mercedes E-Class" required />
-                  </label>
-                  <label>
-                    <span>Variant</span>
-                    <input name="variant" placeholder="e.g. E220d Exclusive" required />
-                  </label>
-                </div>
-                <div className="form-grid-2">
-                  <label>
-                    <span>Model Year</span>
-                    <input name="year" type="number" defaultValue={2025} required />
-                  </label>
-                  <label>
-                    <span>Category</span>
-                    <select name="category" defaultValue="Luxury">
-                      <option value="Luxury">Luxury</option>
-                      <option value="SUV & Family">SUV &amp; Family</option>
-                    </select>
-                  </label>
-                </div>
-                <div className="form-grid-3">
-                  <label>
-                    <span>Fuel</span>
-                    <select name="fuel" defaultValue="Diesel">
-                      <option value="Diesel">Diesel</option>
-                      <option value="Petrol">Petrol</option>
-                    </select>
-                  </label>
-                  <label>
-                    <span>Transmission</span>
-                    <select name="transmission" defaultValue="Automatic">
-                      <option value="Automatic">Automatic</option>
-                      <option value="Manual">Manual</option>
-                    </select>
-                  </label>
-                  <label>
-                    <span>Seats</span>
-                    <select name="seats" defaultValue="5">
-                      <option value="5">5 Seats</option>
-                      <option value="7">7 Seats</option>
-                    </select>
-                  </label>
-                </div>
-                <label>
-                  <span>Daily Rental Price (₹ / 24 hrs)</span>
-                  <input name="daily_price" type="number" defaultValue={8500} required />
-                </label>
-                <div className="modal-actions">
-                  <button type="button" className="button button--outline" onClick={() => setShowAddModal(false)}>
-                    Cancel
-                  </button>
-                  <button type="submit" className="button button--navy">
-                    Save Vehicle to Fleet
-                  </button>
-                </div>
-              </form>
-            </motion.div>
-          </motion.div>
-        )}
-      </AnimatePresence>
-
-      {/* Add / Edit Testimonial Modal */}
-      <AnimatePresence>
-        {showTestimonialModal && (
-          <motion.div
-            animate="animate"
-            className="modal-backdrop"
-            exit="exit"
-            initial="initial"
-            onClick={() => setShowTestimonialModal(false)}
-            variants={modalBackdropVariants}
-          >
-            <motion.div
-              animate="animate"
-              className="modal-dialog"
-              exit="exit"
-              initial="initial"
-              onClick={(e) => e.stopPropagation()}
-              variants={modalPanelVariants}
-            >
-              <div className="modal-header">
-                <h3>{editingTestimonial ? "Edit / Replace Testimonial" : "Add Guest Testimonial"}</h3>
-                <button
-                  className="modal-close-btn"
-                  onClick={() => setShowTestimonialModal(false)}
-                  type="button"
-                >
-                  ×
-                </button>
-              </div>
-              <form
-                className="dash-modal-form"
-                onSubmit={async (e: FormEvent<HTMLFormElement>) => {
-                  e.preventDefault();
-                  const fd = new FormData(e.currentTarget);
-                  const payload = {
-                    customerName: String(fd.get("customerName") || "").trim(),
-                    serviceCategory: String(fd.get("serviceCategory") || "").trim(),
-                    location: String(fd.get("location") || "").trim(),
-                    quote: String(fd.get("quote") || "").trim(),
-                    rating: Number(fd.get("rating")) || 5,
-                    verifiedBooking: fd.get("verifiedBooking") === "on",
-                    isSample: false,
-                  };
-                  try {
-                    if (editingTestimonial) {
-                      const res = await fetch(`/api/testimonials/${editingTestimonial.id}`, {
-                        method: "PUT",
-                        headers: { "Content-Type": "application/json" },
-                        body: JSON.stringify(payload),
-                      });
-                      const json = await res.json();
-                      if (json.testimonial) {
-                        const updated: Testimonial = {
-                          id: String(json.testimonial.id),
-                          customerName: json.testimonial.customer_name,
-                          initials: json.testimonial.initials,
-                          quote: json.testimonial.quote,
-                          serviceCategory: json.testimonial.service_category,
-                          location: json.testimonial.location,
-                          rating: Number(json.testimonial.rating) || 5,
-                          verifiedBooking: Boolean(json.testimonial.verified_booking),
-                          isSample: Boolean(json.testimonial.is_sample),
-                        };
-                        setTestimonials((prev) =>
-                          prev.map((item) => (item.id === editingTestimonial.id ? updated : item))
-                        );
-                      }
-                    } else {
-                      const res = await fetch("/api/testimonials", {
-                        method: "POST",
-                        headers: { "Content-Type": "application/json" },
-                        body: JSON.stringify(payload),
-                      });
-                      const json = await res.json();
-                      if (json.testimonial) {
-                        const created: Testimonial = {
-                          id: String(json.testimonial.id),
-                          customerName: json.testimonial.customer_name,
-                          initials: json.testimonial.initials,
-                          quote: json.testimonial.quote,
-                          serviceCategory: json.testimonial.service_category,
-                          location: json.testimonial.location,
-                          rating: Number(json.testimonial.rating) || 5,
-                          verifiedBooking: Boolean(json.testimonial.verified_booking),
-                          isSample: Boolean(json.testimonial.is_sample),
-                        };
-                        setTestimonials((prev) => [created, ...prev]);
-                      }
-                    }
-                  } catch {}
-                  setShowTestimonialModal(false);
-                  setEditingTestimonial(null);
-                }}
-              >
-                <label>
-                  <span>Customer Name</span>
-                  <input
-                    defaultValue={editingTestimonial?.isSample ? "" : editingTestimonial?.customerName ?? ""}
-                    name="customerName"
-                    placeholder="Enter verified guest full name"
-                    required
-                  />
-                </label>
-                <div className="form-grid-2">
-                  <label>
-                    <span>Service Category</span>
-                    <input
-                      defaultValue={editingTestimonial?.serviceCategory ?? "Chauffeur Service"}
-                      name="serviceCategory"
-                      placeholder="e.g. Airport Transfer"
-                      required
-                    />
-                  </label>
-                  <label>
-                    <span>Location</span>
-                    <input
-                      defaultValue={editingTestimonial?.location ?? "Lucknow"}
-                      name="location"
-                      placeholder="e.g. Gomti Nagar, Lucknow"
-                      required
-                    />
-                  </label>
-                </div>
-                <label>
-                  <span>Star Rating</span>
-                  <select defaultValue={String(editingTestimonial?.rating ?? 5)} name="rating">
-                    <option value="5">5 Stars</option>
-                    <option value="4">4 Stars</option>
-                    <option value="3">3 Stars</option>
-                    <option value="2">2 Stars</option>
-                    <option value="1">1 Star</option>
-                  </select>
-                </label>
-                <label>
-                  <span>Customer Testimonial Quote</span>
-                  <textarea
-                    defaultValue={editingTestimonial?.isSample ? "" : editingTestimonial?.quote ?? ""}
-                    name="quote"
-                    placeholder="Enter authentic guest feedback..."
-                    required
-                    rows={3}
-                  />
-                </label>
-                <label className="dash-modal-checkbox">
-                  <input
-                    defaultChecked={Boolean(editingTestimonial?.verifiedBooking && !editingTestimonial?.isSample)}
-                    name="verifiedBooking"
-                    type="checkbox"
-                  />
-                  <span>Verified Booking (enable only when matched to a confirmed booking)</span>
-                </label>
-                <div className="modal-actions">
-                  <button
-                    className="button button--outline"
-                    onClick={() => setShowTestimonialModal(false)}
-                    type="button"
-                  >
-                    Cancel
-                  </button>
-                  <button className="button button--navy" type="submit">
-                    Save Review
-                  </button>
-                </div>
-              </form>
-            </motion.div>
-          </motion.div>
-        )}
-      </AnimatePresence>
-    </PortalShell>
-  );
-}
 
 // ============================================================================
 // 3. VENDOR DASHBOARD

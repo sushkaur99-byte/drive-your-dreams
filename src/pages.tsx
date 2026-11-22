@@ -20,6 +20,7 @@ import {
   formatLocalIsoDate,
   isDoorstepLocation,
 } from "./components";
+import { useAuth } from "./auth";
 import { EditorialCarousel } from "./EditorialCarousel";
 import { HeroServicesWidget } from "./HeroServicesWidget";
 import {
@@ -926,15 +927,23 @@ type ServerPricingQuote = {
 export function VehicleDetailsPage({ onOpenBooking: _onOpenBooking }: { onOpenBooking: (vehicle: Vehicle) => void }) {
   const { slug } = useParams();
   const [searchParams] = useSearchParams();
+  const { user: authUser } = useAuth();
   const todayIso = formatLocalIsoDate(0);
   const staticVehicle = vehicles.find((item) => item.slug === slug);
   const [liveVehicle, setLiveVehicle] = useState<Vehicle | undefined>(staticVehicle);
   const [activePhotoIndex, setActivePhotoIndex] = useState(0);
 
-  // Real Booking Form State (pre-filled from itinerary search params if present)
-  const [customerName, setCustomerName] = useState("");
-  const [customerEmail, setCustomerEmail] = useState("");
-  const [customerPhone, setCustomerPhone] = useState("");
+  // Real Booking Form State (pre-filled from authenticated account & itinerary search params if present)
+  const [customerName, setCustomerName] = useState(() => authUser?.fullName || "");
+  const [customerEmail, setCustomerEmail] = useState(() => authUser?.email || "");
+  const [customerPhone, setCustomerPhone] = useState(() => authUser?.phone || "");
+
+  useEffect(() => {
+    if (!authUser) return;
+    setCustomerName((prev) => prev || authUser.fullName || "");
+    setCustomerEmail((prev) => prev || authUser.email || "");
+    setCustomerPhone((prev) => prev || authUser.phone || "");
+  }, [authUser]);
   const [pickupLoc, setPickupLoc] = useState(
     () => searchParams.get("pickup") || PICKUP_LOCATION_OPTIONS[0].value
   );
@@ -1191,6 +1200,7 @@ export function VehicleDetailsPage({ onOpenBooking: _onOpenBooking }: { onOpenBo
     try {
       const res = await fetch("/api/bookings", {
         method: "POST",
+        credentials: "include",
         headers: {
           "Content-Type": "application/json",
           "X-Idempotency-Key": idempotencyKeyRef.current,
