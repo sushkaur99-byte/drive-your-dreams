@@ -9236,8 +9236,19 @@ body,
 
 /* Fix "DRIVE YOUR DREAMS" brand caption contrast inside cream auth modal */
 .heritage-auth-brand .brand-caption {
-  color: #2B1A12;
+  color: #2B1A12 !important;
   font-weight: 700;
+}
+
+.dash-avatar.bg-navy {
+  background: #3E2518 !important;
+  color: #E2C58A !important;
+  border: 1px solid #C9A15B;
+}
+
+.dash-avatar.bg-burgundy {
+  background: #7A2330 !important;
+  color: #FFFFFF !important;
 }
 
 /* ── Tablet & Mobile Shared (<= 1024px) ── */
@@ -9511,93 +9522,7 @@ body,
   }
 }
 
-/* ── Auth Modal (Login / Sign Up / Forgot Password) Mobile Polish (<= 720px) ── */
-@media (max-width: 720px) {
-  .heritage-auth-backdrop {
-    padding: 10px;
-    align-items: center;
-    justify-content: center;
-  }
-
-  .heritage-auth-dialog {
-    width: 100%;
-    max-width: 100%;
-    max-height: calc(100dvh - 20px);
-    border-radius: 16px;
-    overflow-y: auto;
-    -webkit-overflow-scrolling: touch;
-  }
-
-  .heritage-auth-close {
-    position: absolute;
-    top: 0.65rem;
-    right: 0.65rem;
-    margin: 0;
-    width: 38px;
-    height: 38px;
-    z-index: 30;
-    background: rgba(247, 241, 232, 0.96);
-    box-shadow: 0 4px 12px rgba(43, 26, 18, 0.2);
-  }
-
-  .heritage-auth-visual {
-    min-height: 118px;
-    max-height: 132px;
-    padding: 1.15rem 3.25rem 0.95rem 1.15rem;
-    justify-content: center;
-  }
-
-  .heritage-auth-emblem {
-    margin-bottom: 0.2rem;
-    font-size: 0.95rem;
-  }
-
-  .heritage-auth-welcome {
-    font-size: 1.45rem;
-  }
-
-  .heritage-auth-tagline {
-    font-size: 0.7rem;
-    letter-spacing: 0.18em;
-    margin-top: 0.25rem;
-  }
-
-  .heritage-auth-form-panel {
-    padding: 1.05rem 1.1rem 1.35rem;
-    max-height: none;
-    overflow: visible;
-  }
-
-  .heritage-auth-brand {
-    margin-bottom: 0.65rem;
-  }
-
-  .heritage-auth-header {
-    margin-bottom: 0.8rem;
-  }
-
-  .heritage-auth-heading {
-    font-size: 1.45rem;
-  }
-
-  .heritage-auth-subtitle {
-    font-size: 0.84rem;
-  }
-
-  .heritage-auth-form {
-    gap: 0.7rem;
-  }
-
-  .heritage-auth-options {
-    flex-wrap: wrap;
-    gap: 0.5rem;
-  }
-
-  .heritage-guest-btn {
-    width: 100%;
-    min-height: 42px;
-  }
-}
+/* (Mobile Auth Modal rules consolidated cleanly into the single block at the end of styles.css) */
 
 /* ── Small Phones (<= 560px / 360px–430px) ── */
 @media (max-width: 560px) {
@@ -9723,9 +9648,15 @@ body,
 .doorstep-address-header {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-start;
   gap: 0.5rem;
-  flex-wrap: wrap;
+}
+
+.doorstep-actions-row {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  margin-top: 0.1rem;
 }
 
 .doorstep-address-label {
@@ -9824,5 +9755,622 @@ body,
   .doorstep-locate-btn {
     min-height: 36px;
     padding: 0.4rem 0.75rem;
+  }
+}
+
+
+/* ============================================================================
+   PORTAL ICON VISIBILITY & MOBILE AUTH RESPONSIVE POLISH
+   Preserves existing Lucknow heritage design; fixes contrast, alignment & touch targets.
+   ============================================================================ */
+
+/* 1. Active sidebar tab contrast (Customer, Admin & Vendor Portals) */
+.dash-nav-item.is-active,
+.dash-nav-item.is-active svg {
+  color: #2B1A12 !important;
+}
+
+.dash-nav-item svg,
+.dash-logout-btn svg,
+.dash-verified-badge svg,
+.dash-pickup-point svg,
+.dash-action-btn svg,
+.dash-top-actions .button svg,
+.dash-card-header .button svg {
+  flex-shrink: 0;
+  display: inline-block;
+  vertical-align: middle;
+}
+
+/* 2. Customer/Admin/Vendor Sign Out / Back button (prevents default browser gray button on <button>) */
+.dash-logout-btn {
+  background: transparent;
+  border: 1px solid rgba(201, 161, 91, 0.28);
+  border-radius: 8px;
+  color: #F7F1E8;
+  cursor: pointer;
+  width: 100%;
+  min-height: 40px;
+  padding: 0.55rem 0.85rem;
+  justify-content: flex-start;
+  transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease;
+}
+
+.dash-logout-btn svg {
+  color: #C9A15B;
+}
+
+.dash-logout-btn:hover {
+  background: rgba(201, 161, 91, 0.14);
+  border-color: rgba(201, 161, 91, 0.55);
+  color: #FFFFFF;
+}
+
+/* 3. Metric card & action icons — prevent flex squishing/clipping across all widths */
+.dash-metric-icon {
+  flex-shrink: 0;
+  min-width: 3rem;
+  min-height: 3rem;
+}
+
+.dash-metric-icon svg {
+  width: 22px;
+  height: 22px;
+  flex-shrink: 0;
+  display: block;
+}
+
+.dash-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.35rem;
+  min-height: 36px;
+}
+
+/* 4. Auth Modal input icons & show/hide password toggle — centred, visible, touch-friendly */
+.heritage-input-icon {
+  left: 0.85rem;
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  z-index: 2;
+  color: #5A3A28;
+}
+
+.heritage-input-wrap input {
+  padding: 0.72rem 2.85rem 0.72rem 2.65rem;
+}
+
+.heritage-password-toggle {
+  right: 0.25rem;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  z-index: 2;
+  color: #5A3A28;
+  border-radius: 8px;
+}
+
+.heritage-password-toggle svg {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  display: block;
+}
+
+/* Mobile portal spacing preserved; auth modal rules consolidated below */
+@media (max-width: 768px) {
+  .dash-main {
+    padding: 1.15rem 1rem 5.5rem;
+  }
+
+  .dash-sidebar-bottom .dash-logout-btn {
+    width: auto;
+    display: inline-flex;
+  }
+}
+
+
+/* ============================================================================
+   UNIFIED RESPONSIVE COLLAPSIBLE DRAWER FOR ALL 3 PORTALS (Customer/Admin/Vendor)
+   Desktop (> 1024px) permanent sidebar unchanged.
+   Mobile/Tablet (<= 1024px) uses full-width content + accessible slide-over drawer.
+   ============================================================================ */
+
+.dash-mobile-bar,
+.dash-drawer-close,
+.dash-drawer-backdrop {
+  display: none;
+}
+
+.dash-brand--with-close {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.dash-main {
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: clip;
+}
+
+@media (max-width: 1024px) {
+  .dash-container {
+    display: block;
+    width: 100%;
+    max-width: 100%;
+    min-height: 100dvh;
+  }
+
+  /* Compact Sticky Mobile Portal Header */
+  .dash-mobile-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.65rem;
+    position: sticky;
+    top: 0;
+    z-index: 950;
+    padding: 0.65rem 0.9rem;
+    background: #2B1A12;
+    color: #F7F1E8;
+    border-bottom: 1px solid rgba(201, 161, 91, 0.28);
+    box-shadow: 0 4px 18px rgba(43, 26, 18, 0.22);
+  }
+
+  .dash-mobile-menu-btn {
+    width: 42px;
+    height: 42px;
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 8px;
+    border: 1px solid rgba(201, 161, 91, 0.45);
+    background: rgba(255, 255, 255, 0.06);
+    color: #F7F1E8;
+    cursor: pointer;
+  }
+
+  .dash-mobile-menu-btn:hover {
+    background: rgba(201, 161, 91, 0.16);
+    border-color: #C9A15B;
+  }
+
+  .dash-mobile-brand {
+    display: flex;
+    align-items: center;
+    gap: 0.55rem;
+    text-decoration: none;
+    color: #F7F1E8;
+    min-width: 0;
+    flex: 1;
+  }
+
+  .dash-mobile-brand .brand-monogram {
+    flex-shrink: 0;
+    background: #C9A15B;
+    color: #2B1A12;
+  }
+
+  .dash-mobile-brand-text {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+
+  .dash-mobile-brand-text .dash-brand-name {
+    font-size: 0.8rem;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .dash-mobile-brand-text .dash-brand-sub {
+    font-size: 0.68rem;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .dash-mobile-avatar-btn {
+    flex-shrink: 0;
+    width: 36px;
+    height: 36px;
+    font-size: 0.78rem;
+    border: 1px solid rgba(201, 161, 91, 0.55);
+    cursor: pointer;
+  }
+
+  /* Drawer Backdrop */
+  .dash-drawer-backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 1090;
+    background: rgba(24, 14, 9, 0.62);
+    backdrop-filter: blur(3px);
+  }
+
+  /* Off-Canvas Collapsible Navigation Drawer */
+  .dash-sidebar {
+    position: fixed !important;
+    top: 0;
+    left: 0;
+    bottom: 0;
+    width: min(296px, 84vw);
+    height: 100dvh !important;
+    max-height: 100dvh;
+    z-index: 1100;
+    padding: 1.15rem 1rem 1.35rem !important;
+    border-right: 1px solid rgba(201, 161, 91, 0.3) !important;
+    border-bottom: 0 !important;
+    box-shadow: 16px 0 40px rgba(0, 0, 0, 0.42);
+    transform: translateX(-105%);
+    transition: transform 0.26s cubic-bezier(0.22, 1, 0.36, 1);
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .dash-sidebar.is-drawer-open {
+    transform: translateX(0);
+  }
+
+  .dash-drawer-close {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 36px;
+    height: 36px;
+    flex-shrink: 0;
+    border-radius: 8px;
+    border: 1px solid rgba(201, 161, 91, 0.45);
+    background: rgba(255, 255, 255, 0.06);
+    color: #F7F1E8;
+    cursor: pointer;
+  }
+
+  /* Inside the drawer, restore clean vertical nav list */
+  .dash-sidebar .dash-nav {
+    display: flex;
+    flex-direction: column;
+    flex-wrap: nowrap;
+    overflow-x: visible;
+    gap: 0.35rem;
+    padding: 0;
+  }
+
+  .dash-sidebar .dash-nav-item {
+    width: 100%;
+    white-space: normal;
+    min-height: 44px;
+    padding: 0.7rem 0.9rem;
+  }
+
+  .dash-sidebar .dash-sidebar-bottom .dash-logout-btn {
+    width: 100%;
+    display: flex;
+  }
+
+  /* Main Dashboard Content uses 100% viewport width when drawer is closed */
+  .dash-main {
+    width: 100%;
+    max-width: 100%;
+    padding: 1.25rem 1rem 5.5rem !important;
+  }
+
+  .dash-title {
+    font-size: clamp(1.35rem, 5.2vw, 1.85rem);
+    line-height: 1.2;
+    word-break: break-word;
+  }
+
+  .dash-card {
+    padding: 1.15rem 1rem;
+    margin-bottom: 1.25rem;
+  }
+
+  .dash-card-header {
+    flex-wrap: wrap;
+    gap: 0.65rem;
+  }
+
+  .dash-pickup-grid {
+    grid-template-columns: 1fr;
+    gap: 0.9rem;
+  }
+
+  .dash-pickup-footer {
+    flex-wrap: wrap;
+    gap: 0.65rem;
+  }
+}
+
+@media (max-width: 480px) {
+  .dash-main {
+    padding: 1rem 0.8rem 5.5rem !important;
+  }
+
+  .dash-mobile-bar {
+    padding: 0.55rem 0.7rem;
+  }
+
+  .dash-mobile-brand-text .dash-brand-name {
+    font-size: 0.74rem;
+  }
+
+  .dash-metrics-grid {
+    grid-template-columns: 1fr !important;
+    gap: 0.85rem;
+  }
+
+  .dash-top-actions {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .dash-top-actions .button,
+  .dash-top-actions > div {
+    width: 100%;
+    justify-content: center;
+  }
+}
+
+/* ============================================================================
+   CONSOLIDATED MOBILE AUTH MODAL (Login, Sign Up, Forgot & Reset Password)
+   Desktop (> 768px) remains completely unchanged.
+   ============================================================================ */
+
+@media (max-width: 768px) {
+  .heritage-auth-backdrop {
+    padding: 10px;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .heritage-auth-dialog {
+    width: 100%;
+    max-width: 460px;
+    max-height: calc(100dvh - 20px);
+    border-radius: 16px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .heritage-auth-grid {
+    grid-template-columns: 1fr;
+    min-height: auto;
+    max-height: none;
+    overflow: visible;
+  }
+
+  .heritage-auth-nawabi-arch,
+  .heritage-auth-curve,
+  .heritage-auth-emblem {
+    display: none;
+  }
+
+  .heritage-auth-close {
+    position: absolute;
+    top: 0.55rem;
+    right: 0.55rem;
+    margin: 0;
+    width: 36px;
+    height: 36px;
+    z-index: 30;
+    background: rgba(247, 241, 232, 0.96);
+    box-shadow: 0 4px 12px rgba(43, 26, 18, 0.22);
+  }
+
+  .heritage-auth-visual {
+    min-height: 92px;
+    max-height: 108px;
+    padding: 0.8rem 3rem 0.75rem 1rem;
+    justify-content: center;
+  }
+
+  .heritage-auth-bg-img {
+    object-position: center 48%;
+  }
+
+  .heritage-auth-visual-copy {
+    padding-top: 0;
+  }
+
+  .heritage-auth-welcome {
+    font-size: 1.32rem;
+    line-height: 1.12;
+  }
+
+  .heritage-auth-tagline {
+    font-size: 0.66rem;
+    margin-top: 0.2rem;
+    letter-spacing: 0.16em;
+  }
+
+  .heritage-auth-form-panel {
+    max-height: none;
+    overflow: visible;
+    padding: 0.9rem 1.05rem 1.15rem;
+  }
+
+  .heritage-auth-brand {
+    margin-bottom: 0.5rem;
+  }
+
+  .heritage-auth-header {
+    margin-bottom: 0.6rem;
+  }
+
+  .heritage-auth-heading {
+    font-size: 1.35rem;
+    line-height: 1.16;
+  }
+
+  .heritage-auth-subtitle {
+    font-size: 0.82rem;
+    margin-top: 0.2rem;
+    line-height: 1.35;
+  }
+
+  .heritage-auth-form {
+    gap: 0.6rem;
+  }
+
+  .heritage-field {
+    gap: 0.24rem;
+  }
+
+  .heritage-input-wrap input {
+    padding: 0.6rem 2.75rem 0.6rem 2.55rem;
+    min-height: 44px;
+  }
+
+  .heritage-auth-options {
+    flex-wrap: wrap;
+    gap: 0.45rem;
+  }
+
+  .heritage-gold-btn {
+    margin-top: 0.2rem;
+    padding: 0.72rem 1rem;
+    min-height: 46px;
+  }
+
+  .heritage-auth-footer {
+    margin-top: 0.65rem;
+    font-size: 0.82rem;
+  }
+
+  .heritage-guest-row {
+    margin-top: 0.45rem;
+  }
+
+  .heritage-guest-btn {
+    width: 100%;
+    min-height: 40px;
+  }
+}
+
+/* Short-height mobile viewports (e.g. 336x554, 360x640, landscape phones):
+   Keep entire Login modal & Login CTA cleanly visible with zero clipping */
+@media (max-width: 768px) and (max-height: 620px) {
+  .heritage-auth-backdrop {
+    padding: 6px;
+  }
+
+  .heritage-auth-dialog {
+    max-height: calc(100dvh - 12px);
+    border-radius: 14px;
+  }
+
+  .heritage-auth-close {
+    top: 0.42rem;
+    right: 0.42rem;
+    width: 32px;
+    height: 32px;
+    font-size: 1.15rem;
+  }
+
+  .heritage-auth-visual {
+    min-height: 64px;
+    max-height: 70px;
+    padding: 0.45rem 2.65rem 0.45rem 0.85rem;
+  }
+
+  .heritage-auth-welcome {
+    font-size: 1.12rem;
+  }
+
+  .heritage-auth-tagline {
+    font-size: 0.58rem;
+    margin-top: 0.1rem;
+  }
+
+  .heritage-auth-form-panel {
+    padding: 0.6rem 0.85rem 0.7rem;
+  }
+
+  .heritage-auth-brand {
+    margin-bottom: 0.3rem;
+    gap: 0.5rem;
+  }
+
+  .heritage-auth-brand .brand-monogram {
+    padding: 0.22rem 0.48rem;
+    font-size: 0.82rem;
+  }
+
+  .heritage-auth-brand .brand-caption {
+    font-size: 0.78rem;
+  }
+
+  .heritage-auth-brand-sub {
+    font-size: 0.58rem;
+  }
+
+  .heritage-auth-header {
+    margin-bottom: 0.4rem;
+  }
+
+  .heritage-auth-heading {
+    font-size: 1.18rem;
+  }
+
+  .heritage-auth-subtitle {
+    font-size: 0.74rem;
+    margin-top: 0.12rem;
+    line-height: 1.28;
+  }
+
+  .heritage-auth-form {
+    gap: 0.42rem;
+  }
+
+  .heritage-field {
+    gap: 0.16rem;
+  }
+
+  .heritage-field label {
+    font-size: 0.74rem;
+  }
+
+  .heritage-input-wrap input {
+    min-height: 40px;
+    padding: 0.44rem 2.65rem 0.44rem 2.45rem;
+  }
+
+  .heritage-auth-options {
+    margin-top: 0;
+  }
+
+  .heritage-remember-label,
+  .heritage-forgot-link {
+    font-size: 0.78rem;
+  }
+
+  .heritage-gold-btn {
+    min-height: 42px;
+    padding: 0.52rem 0.9rem;
+    margin-top: 0.15rem;
+  }
+
+  .heritage-auth-footer {
+    margin-top: 0.42rem;
+    font-size: 0.76rem;
+  }
+
+  .heritage-guest-row {
+    margin-top: 0.32rem;
+  }
+
+  .heritage-guest-btn {
+    min-height: 36px;
+    padding: 0.38rem 0.75rem;
+    font-size: 0.78rem;
   }
 }

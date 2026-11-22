@@ -964,6 +964,21 @@ export function DoorstepAddressField({
         <label className="doorstep-address-label" htmlFor={id}>
           <MapPin size={14} className="field-icon" /> {label}
         </label>
+      </div>
+      <textarea
+        className="doorstep-address-input"
+        id={id}
+        maxLength={500}
+        onChange={(e) => {
+          onChange(e.target.value);
+          if (statusTone === "error") setStatusMessage(null);
+        }}
+        placeholder={placeholder}
+        required={required}
+        rows={2}
+        value={value}
+      />
+      <div className="doorstep-actions-row">
         <button
           className="doorstep-locate-btn"
           disabled={locating}
@@ -981,19 +996,6 @@ export function DoorstepAddressField({
           )}
         </button>
       </div>
-      <textarea
-        className="doorstep-address-input"
-        id={id}
-        maxLength={500}
-        onChange={(e) => {
-          onChange(e.target.value);
-          if (statusTone === "error") setStatusMessage(null);
-        }}
-        placeholder={placeholder}
-        required={required}
-        rows={2}
-        value={value}
-      />
       {statusMessage && (
         <p
           className={`doorstep-status doorstep-status--${statusTone}`}

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { AnimatePresence, motion } from "motion/react";
 import { useAuth } from "./auth";
@@ -27,6 +27,8 @@ import {
   Phone,
   Sparkles,
   Star,
+  Menu,
+  X,
 } from "lucide-react";
 import { sampleTestimonials, vehicles as defaultVehicles, type Testimonial, type Vehicle } from "./data";
 import {
@@ -50,6 +52,159 @@ function SidebarActivePill({ layoutId }: { layoutId: string }) {
       layoutId={layoutId}
       transition={SPRING_TACTILE}
     />
+  );
+}
+
+type PortalNavItem = {
+  id: string;
+  label: string;
+  icon: ReactNode;
+};
+
+function PortalShell({
+  portalSubtitle,
+  avatarText,
+  avatarClassName = "",
+  userCardClassName = "",
+  userTitle,
+  userBadge,
+  navItems,
+  activeTab,
+  onSelectTab,
+  pillLayoutId,
+  sidebarFooter,
+  children,
+}: {
+  portalSubtitle: string;
+  avatarText: string;
+  avatarClassName?: string;
+  userCardClassName?: string;
+  userTitle: string;
+  userBadge: ReactNode;
+  navItems: PortalNavItem[];
+  activeTab: string;
+  onSelectTab: (id: string) => void;
+  pillLayoutId: string;
+  sidebarFooter: ReactNode;
+  children: ReactNode;
+}) {
+  const [drawerOpen, setDrawerOpen] = useState(false);
+
+  useEffect(() => {
+    if (!drawerOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setDrawerOpen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [drawerOpen]);
+
+  return (
+    <div className="dash-container">
+      {/* Mobile Sticky Portal Header (<= 1024px only; hidden on desktop) */}
+      <div className="dash-mobile-bar">
+        <button
+          aria-controls={`${pillLayoutId}-drawer`}
+          aria-expanded={drawerOpen}
+          aria-label={drawerOpen ? "Close navigation menu" : "Open navigation menu"}
+          className="dash-mobile-menu-btn"
+          onClick={() => setDrawerOpen((open) => !open)}
+          type="button"
+        >
+          {drawerOpen ? <X size={20} /> : <Menu size={20} />}
+        </button>
+
+        <Link className="dash-mobile-brand" to="/">
+          <span className="brand-monogram">DYD</span>
+          <div className="dash-mobile-brand-text">
+            <span className="dash-brand-name">DRIVE YOUR DREAMS</span>
+            <span className="dash-brand-sub">{portalSubtitle}</span>
+          </div>
+        </Link>
+
+        <button
+          aria-label="Open account & navigation menu"
+          className={`dash-avatar dash-mobile-avatar-btn ${avatarClassName}`}
+          onClick={() => setDrawerOpen(true)}
+          type="button"
+        >
+          {avatarText}
+        </button>
+      </div>
+
+      {/* Backdrop for Mobile Collapsible Drawer */}
+      {drawerOpen && (
+        <div
+          aria-hidden="true"
+          className="dash-drawer-backdrop"
+          onClick={() => setDrawerOpen(false)}
+        />
+      )}
+
+      {/* Desktop Permanent Sidebar / Mobile Collapsible Drawer */}
+      <aside
+        aria-label={portalSubtitle}
+        className={`dash-sidebar ${drawerOpen ? "is-drawer-open" : ""}`}
+        id={`${pillLayoutId}-drawer`}
+      >
+        <div className="dash-brand dash-brand--with-close">
+          <Link className="dash-brand-link" onClick={() => setDrawerOpen(false)} to="/">
+            <span className="brand-monogram">DYD</span>
+            <div className="dash-brand-info">
+              <span className="dash-brand-name">DRIVE YOUR DREAMS</span>
+              <span className="dash-brand-sub">{portalSubtitle}</span>
+            </div>
+          </Link>
+          <button
+            aria-label="Close navigation drawer"
+            className="dash-drawer-close"
+            onClick={() => setDrawerOpen(false)}
+            type="button"
+          >
+            <X size={18} />
+          </button>
+        </div>
+
+        <div className={`dash-user-card ${userCardClassName}`}>
+          <div className={`dash-avatar ${avatarClassName}`}>{avatarText}</div>
+          <div className="dash-user-info">
+            <strong>{userTitle}</strong>
+            {userBadge}
+          </div>
+        </div>
+
+        <nav className="dash-nav">
+          {navItems.map((item) => {
+            const isActive = activeTab === item.id;
+            return (
+              <button
+                className={`dash-nav-item ${isActive ? "is-active" : ""}`}
+                key={item.id}
+                onClick={() => {
+                  onSelectTab(item.id);
+                  setDrawerOpen(false);
+                }}
+                type="button"
+              >
+                {isActive && <SidebarActivePill layoutId={pillLayoutId} />}
+                {item.icon}
+                <span>{item.label}</span>
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="dash-sidebar-bottom">{sidebarFooter}</div>
+      </aside>
+
+      {/* Main Content Area (100% width on mobile when drawer is closed) */}
+      <main className="dash-main">{children}</main>
+    </div>
   );
 }
 
@@ -142,76 +297,40 @@ export function CustomerDashboard({
   );
 
   return (
-    <div className="dash-container">
-      {/* Sidebar */}
-      <motion.aside
-        animate={{ opacity: 1, x: 0 }}
-        className="dash-sidebar"
-        initial={{ opacity: 0, x: -16 }}
-        transition={{ duration: 0.4, ease: LUXURY_EASE }}
-      >
-        <div className="dash-brand">
-          <Link to="/" className="dash-brand-link">
-            <span className="brand-monogram">DYD</span>
-            <div className="dash-brand-info">
-              <span className="dash-brand-name">DRIVE YOUR DREAMS</span>
-              <span className="dash-brand-sub">Customer Portal</span>
-            </div>
-          </Link>
-        </div>
-
-        <div className="dash-user-card">
-          <div className="dash-avatar">{customerInitials}</div>
-          <div className="dash-user-info">
-            <strong>{customerName}</strong>
-            <span className="dash-verified-badge">
-              <ShieldCheck size={12} /> {user.kycVerified ? "KYC Verified" : "Registered Member"}
-            </span>
-          </div>
-        </div>
-
-        <nav className="dash-nav">
-          {[
-            { id: "dashboard", label: "Dashboard", icon: <LayoutDashboard size={18} /> },
-            { id: "bookings", label: "My Bookings", icon: <CalendarDays size={18} /> },
-            { id: "kyc", label: "KYC & Documents", icon: <FileCheck2 size={18} /> },
-            { id: "rewards", label: "Offers & Rewards", icon: <Gift size={18} /> },
-            { id: "wallet", label: "Wallet & Payments", icon: <Wallet size={18} /> },
-            { id: "profile", label: "Profile", icon: <User size={18} /> },
-            { id: "support", label: "Support", icon: <Headphones size={18} /> },
-          ].map((item) => {
-            const isActive = activeTab === item.id;
-            return (
-              <button
-                className={`dash-nav-item ${isActive ? "is-active" : ""}`}
-                key={item.id}
-                onClick={() => setActiveTab(item.id as typeof activeTab)}
-                type="button"
-              >
-                {isActive && <SidebarActivePill layoutId="customer-sidebar-pill" />}
-                {item.icon}
-                <span>{item.label}</span>
-              </button>
-            );
-          })}
-        </nav>
-
-        <div className="dash-sidebar-bottom">
-          <button
-            className="dash-logout-btn"
-            onClick={async () => {
-              await logout();
-              navigate("/");
-            }}
-            type="button"
-          >
-            <LogOut size={16} /> <span>Sign Out</span>
-          </button>
-        </div>
-      </motion.aside>
-
-      {/* Main Content Area */}
-      <main className="dash-main">
+    <PortalShell
+      activeTab={activeTab}
+      avatarText={customerInitials}
+      navItems={[
+        { id: "dashboard", label: "Dashboard", icon: <LayoutDashboard size={18} /> },
+        { id: "bookings", label: "My Bookings", icon: <CalendarDays size={18} /> },
+        { id: "kyc", label: "KYC & Documents", icon: <FileCheck2 size={18} /> },
+        { id: "rewards", label: "Offers & Rewards", icon: <Gift size={18} /> },
+        { id: "wallet", label: "Wallet & Payments", icon: <Wallet size={18} /> },
+        { id: "profile", label: "Profile", icon: <User size={18} /> },
+        { id: "support", label: "Support", icon: <Headphones size={18} /> },
+      ]}
+      onSelectTab={(id) => setActiveTab(id as typeof activeTab)}
+      pillLayoutId="customer-sidebar-pill"
+      portalSubtitle="Customer Portal"
+      sidebarFooter={
+        <button
+          className="dash-logout-btn"
+          onClick={async () => {
+            await logout();
+            navigate("/");
+          }}
+          type="button"
+        >
+          <LogOut size={16} /> <span>Sign Out</span>
+        </button>
+      }
+      userBadge={
+        <span className="dash-verified-badge">
+          <ShieldCheck size={12} /> {user.kycVerified ? "KYC Verified" : "Registered Member"}
+        </span>
+      }
+      userTitle={customerName}
+    >
         {/* Top Header */}
         <header className="dash-topbar">
           <div>
@@ -770,8 +889,7 @@ export function CustomerDashboard({
             </motion.div>
           )}
         </AnimatePresence>
-      </main>
-    </div>
+    </PortalShell>
   );
 }
 
@@ -1041,68 +1159,32 @@ export function AdminDashboard() {
   const readyVehicleCount = vehicles.filter((v) => (v as any).is_available !== false).length;
 
   return (
-    <div className="dash-container">
-      {/* Sidebar */}
-      <motion.aside
-        animate={{ opacity: 1, x: 0 }}
-        className="dash-sidebar"
-        initial={{ opacity: 0, x: -16 }}
-        transition={{ duration: 0.4, ease: LUXURY_EASE }}
-      >
-        <div className="dash-brand">
-          <Link to="/" className="dash-brand-link">
-            <span className="brand-monogram">DYD</span>
-            <div className="dash-brand-info">
-              <span className="dash-brand-name">DRIVE YOUR DREAMS</span>
-              <span className="dash-brand-sub">Admin Operations</span>
-            </div>
-          </Link>
-        </div>
-
-        <div className="dash-user-card admin-user">
-          <div className="dash-avatar bg-burgundy text-white">AD</div>
-          <div className="dash-user-info">
-            <strong>Fleet Administrator</strong>
-            <span className="dash-role-badge">Super Admin</span>
-          </div>
-        </div>
-
-        <nav className="dash-nav">
-          {[
-            { id: "dashboard", label: "Dashboard", icon: <LayoutDashboard size={18} /> },
-            { id: "bookings", label: "Bookings", icon: <CalendarDays size={18} /> },
-            { id: "fleet", label: "Fleet Management", icon: <Car size={18} /> },
-            { id: "testimonials", label: "Testimonials", icon: <Star size={18} /> },
-            { id: "customers", label: "Customers", icon: <Users size={18} /> },
-            { id: "payments", label: "Payments & Accounts", icon: <CreditCard size={18} /> },
-            { id: "reports", label: "Reports & Analytics", icon: <BarChart3 size={18} /> },
-            { id: "settings", label: "Settings", icon: <Settings size={18} /> },
-          ].map((item) => {
-            const isActive = activeTab === item.id;
-            return (
-              <button
-                className={`dash-nav-item ${isActive ? "is-active" : ""}`}
-                key={item.id}
-                onClick={() => setActiveTab(item.id as typeof activeTab)}
-                type="button"
-              >
-                {isActive && <SidebarActivePill layoutId="admin-sidebar-pill" />}
-                {item.icon}
-                <span>{item.label}</span>
-              </button>
-            );
-          })}
-        </nav>
-
-        <div className="dash-sidebar-bottom">
-          <Link to="/" className="dash-logout-btn">
-            <LogOut size={16} /> <span>Exit to Website</span>
-          </Link>
-        </div>
-      </motion.aside>
-
-      {/* Main Area */}
-      <main className="dash-main">
+    <PortalShell
+      activeTab={activeTab}
+      avatarClassName="bg-burgundy text-white"
+      avatarText="AD"
+      navItems={[
+        { id: "dashboard", label: "Dashboard", icon: <LayoutDashboard size={18} /> },
+        { id: "bookings", label: "Bookings", icon: <CalendarDays size={18} /> },
+        { id: "fleet", label: "Fleet Management", icon: <Car size={18} /> },
+        { id: "testimonials", label: "Testimonials", icon: <Star size={18} /> },
+        { id: "customers", label: "Customers", icon: <Users size={18} /> },
+        { id: "payments", label: "Payments & Accounts", icon: <CreditCard size={18} /> },
+        { id: "reports", label: "Reports & Analytics", icon: <BarChart3 size={18} /> },
+        { id: "settings", label: "Settings", icon: <Settings size={18} /> },
+      ]}
+      onSelectTab={(id) => setActiveTab(id as typeof activeTab)}
+      pillLayoutId="admin-sidebar-pill"
+      portalSubtitle="Admin Operations"
+      sidebarFooter={
+        <Link to="/" className="dash-logout-btn">
+          <LogOut size={16} /> <span>Exit to Website</span>
+        </Link>
+      }
+      userBadge={<span className="dash-role-badge">Super Admin</span>}
+      userCardClassName="admin-user"
+      userTitle="Fleet Administrator"
+    >
         <header className="dash-topbar">
           <div>
             <span className="dash-eyebrow">OPERATIONS CONTROL · LUCKNOW HQ</span>
@@ -1683,7 +1765,6 @@ export function AdminDashboard() {
             </motion.div>
           )}
         </AnimatePresence>
-      </main>
 
       {/* Add Vehicle Modal */}
       <AnimatePresence>
@@ -1991,7 +2072,7 @@ export function AdminDashboard() {
           </motion.div>
         )}
       </AnimatePresence>
-    </div>
+    </PortalShell>
   );
 }
 
@@ -2013,66 +2094,30 @@ export function VendorDashboard() {
   const maxEarned = Math.max(...attachedVehicles.map((v) => v.earned));
 
   return (
-    <div className="dash-container">
-      {/* Sidebar */}
-      <motion.aside
-        animate={{ opacity: 1, x: 0 }}
-        className="dash-sidebar"
-        initial={{ opacity: 0, x: -16 }}
-        transition={{ duration: 0.4, ease: LUXURY_EASE }}
-      >
-        <div className="dash-brand">
-          <Link to="/" className="dash-brand-link">
-            <span className="brand-monogram">DYD</span>
-            <div className="dash-brand-info">
-              <span className="dash-brand-name">DRIVE YOUR DREAMS</span>
-              <span className="dash-brand-sub">Vendor Fleet Portal</span>
-            </div>
-          </Link>
-        </div>
-
-        <div className="dash-user-card vendor-user">
-          <div className="dash-avatar bg-navy text-gold">AP</div>
-          <div className="dash-user-info">
-            <strong>Awadh Prestige Fleet</strong>
-            <span className="dash-vendor-id">Partner: VND-LKO-402</span>
-          </div>
-        </div>
-
-        <nav className="dash-nav">
-          {[
-            { id: "dashboard", label: "Dashboard", icon: <LayoutDashboard size={18} /> },
-            { id: "vehicles", label: "My Vehicles (3)", icon: <Car size={18} /> },
-            { id: "bookings", label: "Bookings (My Cars)", icon: <CalendarDays size={18} /> },
-            { id: "earnings", label: "Earnings & Payouts", icon: <CreditCard size={18} /> },
-            { id: "settlements", label: "Settlement History", icon: <FileCheck2 size={18} /> },
-            { id: "profile", label: "Profile", icon: <User size={18} /> },
-          ].map((item) => {
-            const isActive = activeTab === item.id;
-            return (
-              <button
-                className={`dash-nav-item ${isActive ? "is-active" : ""}`}
-                key={item.id}
-                onClick={() => setActiveTab(item.id as typeof activeTab)}
-                type="button"
-              >
-                {isActive && <SidebarActivePill layoutId="vendor-sidebar-pill" />}
-                {item.icon}
-                <span>{item.label}</span>
-              </button>
-            );
-          })}
-        </nav>
-
-        <div className="dash-sidebar-bottom">
-          <Link to="/" className="dash-logout-btn">
-            <LogOut size={16} /> <span>Exit to Website</span>
-          </Link>
-        </div>
-      </motion.aside>
-
-      {/* Main Area */}
-      <main className="dash-main">
+    <PortalShell
+      activeTab={activeTab}
+      avatarClassName="bg-navy text-gold"
+      avatarText="AP"
+      navItems={[
+        { id: "dashboard", label: "Dashboard", icon: <LayoutDashboard size={18} /> },
+        { id: "vehicles", label: "My Vehicles (3)", icon: <Car size={18} /> },
+        { id: "bookings", label: "Bookings (My Cars)", icon: <CalendarDays size={18} /> },
+        { id: "earnings", label: "Earnings & Payouts", icon: <CreditCard size={18} /> },
+        { id: "settlements", label: "Settlement History", icon: <FileCheck2 size={18} /> },
+        { id: "profile", label: "Profile", icon: <User size={18} /> },
+      ]}
+      onSelectTab={(id) => setActiveTab(id as typeof activeTab)}
+      pillLayoutId="vendor-sidebar-pill"
+      portalSubtitle="Vendor Fleet Portal"
+      sidebarFooter={
+        <Link to="/" className="dash-logout-btn">
+          <LogOut size={16} /> <span>Exit to Website</span>
+        </Link>
+      }
+      userBadge={<span className="dash-vendor-id">Partner: VND-LKO-402</span>}
+      userCardClassName="vendor-user"
+      userTitle="Awadh Prestige Fleet"
+    >
         <header className="dash-topbar">
           <div>
             <span className="dash-eyebrow">PARTNER FLEET PORTAL · LUCKNOW</span>
@@ -2278,7 +2323,6 @@ export function VendorDashboard() {
             )}
           </motion.div>
         </AnimatePresence>
-      </main>
-    </div>
+    </PortalShell>
   );
 }
