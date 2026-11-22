@@ -5,6 +5,7 @@ import helmet from "helmet";
 import morgan from "morgan";
 import { Pool } from "pg";
 import { v4 as uuidv4 } from "uuid";
+import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
 import {
@@ -49,7 +50,7 @@ app.use(
 );
 app.use(cors({ origin: true, credentials: true }));
 app.use(morgan("dev"));
-app.use(express.json({ limit: "2mb" }));
+app.use(express.json({ limit: "8mb" }));
 
 // 1. Serve the React + Vite production build from dist (never cache index.html so rebuilds appear immediately)
 app.use(
@@ -64,6 +65,18 @@ app.use(
 
 // 2. Also serve public directory as static asset fallback
 app.use(express.static(path.join(__dirname, "public")));
+
+// 2b. Serve uploaded vendor vehicle images & documents with nosniff header
+const UPLOADS_DIR = path.join(__dirname, "uploads");
+app.use(
+  "/uploads",
+  express.static(UPLOADS_DIR, {
+    setHeaders(res) {
+      res.setHeader("X-Content-Type-Options", "nosniff");
+      res.setHeader("Cache-Control", "public, max-age=86400");
+    },
+  })
+);
 
 // Supabase / PostgreSQL Pool
 let pool = null;
@@ -794,6 +807,89 @@ function isVehiclePubliclyVisible(vehicle) {
   const approved = (vehicle.approval_status ?? "approved") === "approved";
   const published = vehicle.is_published !== false;
   return approved && published;
+}
+
+/**
+ * Requires an active authenticated user session (any role).
+ */
+async function requireAuth(req, res, next) {
+  try {
+    const user = await resolveAuthenticatedUser(req);
+    if (!user) {
+      return res.status(401).json({ error: "Authentication required. Please log in." });
+    }
+    req.authUser = user;
+    next();
+  } catch (err) {
+    console.error("[requireAuth]", err.message);
+    res.status(503).json({ error: "Authentication service is temporarily unavailable." });
+  }
+}
+
+async function findVendorByCustomerId(customerId) {
+  if (!customerId || !pool) return null;
+  const result = await pool.query(
+    `SELECT * FROM vendors WHERE customer_id = $1 LIMIT 1`,
+    [customerId]
+  );
+  return result.rows[0] || null;
+}
+
+/**
+ * Requires an authenticated user who has an associated vendor record.
+ */
+async function requireVendorRecord(req, res, next) {
+  try {
+    const user = await resolveAuthenticatedUser(req);
+    if (!user) {
+      return res.status(401).json({ error: "Vendor authentication required. Please log in." });
+    }
+    const vendor = await findVendorByCustomerId(user.id);
+    if (!vendor) {
+      return res.status(403).json({ error: "No vendor partner profile found for this account." });
+    }
+    req.authUser = user;
+    req.vendor = vendor;
+    next();
+  } catch (err) {
+    console.error("[requireVendorRecord]", err.message);
+    res.status(503).json({ error: "Vendor service is temporarily unavailable." });
+  }
+}
+
+/**
+ * Requires an authenticated vendor whose partner application has been approved by Admin.
+ */
+async function requireApprovedVendor(req, res, next) {
+  return requireVendorRecord(req, res, () => {
+    if (req.vendor.status !== "approved") {
+      return res.status(403).json({
+        error:
+          req.vendor.status === "pending"
+            ? "Your vendor application is pending admin approval."
+            : req.vendor.status === "suspended"
+              ? "Your vendor account is currently suspended. Contact Drive Your Dreams support."
+              : "Your vendor application is not approved for fleet submissions.",
+      });
+    }
+    next();
+  });
+}
+
+function maskCustomerNameForVendor(fullName) {
+  const parts = String(fullName || "Guest").trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return "Guest";
+  if (parts.length === 1) return parts[0];
+  return `${parts[0]} ${parts[parts.length - 1][0].toUpperCase()}.`;
+}
+
+function validateSafeUrlOrUpload(raw) {
+  if (raw === undefined || raw === null || String(raw).trim() === "") return null;
+  const val = String(raw).trim();
+  if (val.startsWith("/uploads/") || val.startsWith("/images/") || /^https?:\/\//i.test(val)) {
+    return val.slice(0, 500);
+  }
+  return null;
 }
 
 // POST /api/auth/register
@@ -2613,6 +2709,704 @@ app.patch("/api/admin/vendors/:id/status", requireAdmin, async (req, res) => {
   } catch (err) {
     console.error("[PATCH /api/admin/vendors/:id/status]", err.message);
     res.status(503).json({ error: "Unable to update vendor status." });
+  }
+});
+
+// PATCH /api/admin/vendors/:id/commission (Admin-only update vendor platform commission rate)
+app.patch("/api/admin/vendors/:id/commission", requireAdmin, async (req, res) => {
+  try {
+    const rate = Number(req.body?.commission_rate_percent);
+    if (!Number.isFinite(rate) || rate < 0 || rate > 100) {
+      return res.status(400).json({ error: "Commission rate must be between 0 and 100%." });
+    }
+    if (!pool) return res.status(503).json({ error: "Database connection required." });
+    const result = await pool.query(
+      `UPDATE vendors SET commission_rate_percent = $2, updated_at = NOW()
+       WHERE id::text = $1 RETURNING *`,
+      [req.params.id, rate]
+    );
+    if (result.rows.length === 0) {
+      return res.status(404).json({ error: "Vendor not found." });
+    }
+    res.json({ success: true, vendor: result.rows[0] });
+  } catch (err) {
+    console.error("[PATCH /api/admin/vendors/:id/commission]", err.message);
+    res.status(503).json({ error: "Unable to update vendor commission rate." });
+  }
+});
+
+// GET /api/admin/vendors/:id/payouts (Admin-only list vendor payout ledger)
+app.get("/api/admin/vendors/:id/payouts", requireAdmin, async (req, res) => {
+  try {
+    if (!pool) return res.status(503).json({ error: "Database connection required." });
+    const vn = await pool.query("SELECT id, business_name, commission_rate_percent FROM vendors WHERE id::text = $1 LIMIT 1", [req.params.id]);
+    if (vn.rows.length === 0) {
+      return res.status(404).json({ error: "Vendor not found." });
+    }
+    const payouts = await pool.query(
+      `SELECT * FROM vendor_payouts WHERE vendor_id = $1 ORDER BY created_at DESC`,
+      [vn.rows[0].id]
+    );
+    res.json({ vendor: vn.rows[0], payouts: payouts.rows });
+  } catch (err) {
+    console.error("[GET /api/admin/vendors/:id/payouts]", err.message);
+    res.status(503).json({ error: "Unable to load vendor payouts." });
+  }
+});
+
+// POST /api/admin/vendors/:id/payouts (Admin-only record a real vendor settlement/payout)
+app.post("/api/admin/vendors/:id/payouts", requireAdmin, async (req, res) => {
+  try {
+    if (!pool) return res.status(503).json({ error: "Database connection required." });
+    const amount = Number(req.body?.amount);
+    if (!Number.isFinite(amount) || amount <= 0) {
+      return res.status(400).json({ error: "Payout amount must be greater than 0." });
+    }
+    const status = ["pending", "processing", "paid", "cancelled"].includes(req.body?.status)
+      ? req.body.status
+      : "paid";
+    const method = String(req.body?.payment_method || "bank_transfer").trim().slice(0, 40) || "bank_transfer";
+    const ref = req.body?.transaction_reference ? String(req.body.transaction_reference).trim().slice(0, 120) : null;
+    const notes = req.body?.notes ? String(req.body.notes).trim().slice(0, 500) : null;
+    const periodStart = req.body?.period_start || null;
+    const periodEnd = req.body?.period_end || null;
+
+    const vn = await pool.query("SELECT id FROM vendors WHERE id::text = $1 LIMIT 1", [req.params.id]);
+    if (vn.rows.length === 0) {
+      return res.status(404).json({ error: "Vendor not found." });
+    }
+
+    const paidAt = status === "paid" ? new Date().toISOString() : null;
+    const result = await pool.query(
+      `INSERT INTO vendor_payouts (
+         vendor_id, amount, status, payment_method, transaction_reference,
+         period_start, period_end, notes, processed_by, paid_at
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+       RETURNING *`,
+      [vn.rows[0].id, amount, status, method, ref, periodStart, periodEnd, notes, req.adminUser.id, paidAt]
+    );
+    res.status(201).json({ success: true, payout: result.rows[0] });
+  } catch (err) {
+    console.error("[POST /api/admin/vendors/:id/payouts]", err.message);
+    res.status(503).json({ error: "Unable to record vendor payout." });
+  }
+});
+
+// ============================================================================
+// PHASE 6 — VENDOR PORTAL API (Strictly Scoped to Authenticated Vendor)
+// ============================================================================
+
+// GET /api/vendor/me (Returns authenticated user's vendor partner profile if any)
+app.get("/api/vendor/me", requireAuth, async (req, res) => {
+  try {
+    const vendor = await findVendorByCustomerId(req.authUser.id);
+    res.json({
+      authenticated: true,
+      user: req.authUser,
+      vendor,
+    });
+  } catch (err) {
+    console.error("[GET /api/vendor/me]", err.message);
+    res.status(503).json({ error: "Unable to load vendor profile." });
+  }
+});
+
+// POST /api/vendor/apply (Authenticated customer applies to become an external fleet partner)
+app.post("/api/vendor/apply", requireAuth, async (req, res) => {
+  try {
+    if (!pool) return res.status(503).json({ error: "Database connection required." });
+    const existing = await findVendorByCustomerId(req.authUser.id);
+    if (existing) {
+      return res.status(409).json({ error: "A vendor application already exists for your account.", vendor: existing });
+    }
+
+    const businessName = String(req.body?.business_name || "").trim();
+    const ownerName = String(req.body?.owner_name || req.authUser.fullName || "").trim();
+    const phone = String(req.body?.phone || req.authUser.phone || "").trim();
+    const city = String(req.body?.city || req.authUser.city || "Lucknow").trim().slice(0, 60);
+    const state = String(req.body?.state || req.authUser.state || "Uttar Pradesh").trim().slice(0, 60);
+    const operatingHub = String(req.body?.operating_hub || city || "Lucknow").trim().slice(0, 120);
+
+    if (businessName.length < 2 || businessName.length > 140) {
+      return res.status(400).json({ error: "Business or fleet name is required (2–140 characters)." });
+    }
+    if (ownerName.length < 2 || ownerName.length > 100) {
+      return res.status(400).json({ error: "Owner name is required (2–100 characters)." });
+    }
+    if (phone.replace(/\D/g, "").length < 10) {
+      return res.status(400).json({ error: "Please enter a valid 10-digit mobile number." });
+    }
+
+    const result = await pool.query(
+      `INSERT INTO vendors (
+         customer_id, business_name, owner_name, email, phone, city, state, operating_hub, status
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'pending')
+       RETURNING *`,
+      [req.authUser.id, businessName, ownerName, req.authUser.email.toLowerCase(), phone, city, state, operatingHub]
+    );
+
+    res.status(201).json({
+      success: true,
+      vendor: result.rows[0],
+      message: "Partner application submitted for Drive Your Dreams admin review.",
+    });
+  } catch (err) {
+    if (err.code === "23505") {
+      return res.status(409).json({ error: "A vendor application with this email already exists." });
+    }
+    console.error("[POST /api/vendor/apply]", err.message);
+    res.status(503).json({ error: "Unable to submit vendor application right now." });
+  }
+});
+
+// PATCH /api/vendor/profile (Update vendor business & payout reference details; cannot self-approve)
+app.patch("/api/vendor/profile", requireVendorRecord, async (req, res) => {
+  try {
+    if (!pool) return res.status(503).json({ error: "Database connection required." });
+    const b = req.body || {};
+    const businessName = b.business_name !== undefined ? String(b.business_name).trim().slice(0, 140) : null;
+    const ownerName = b.owner_name !== undefined ? String(b.owner_name).trim().slice(0, 100) : null;
+    const phone = b.phone !== undefined ? String(b.phone).trim().slice(0, 20) : null;
+    const city = b.city !== undefined ? String(b.city).trim().slice(0, 60) : null;
+    const state = b.state !== undefined ? String(b.state).trim().slice(0, 60) : null;
+    const operatingHub = b.operating_hub !== undefined ? String(b.operating_hub).trim().slice(0, 120) : null;
+    const bankHolder = b.bank_account_holder !== undefined ? String(b.bank_account_holder).trim().slice(0, 120) : null;
+    const bankLast4Raw = b.bank_account_number_last4 !== undefined ? String(b.bank_account_number_last4).replace(/\D/g, "").slice(-4) : null;
+    const bankIfsc = b.bank_ifsc !== undefined ? String(b.bank_ifsc).trim().toUpperCase().slice(0, 20) : null;
+    const upiId = b.upi_id !== undefined ? String(b.upi_id).trim().slice(0, 100) : null;
+    const gstNumber = b.gst_number !== undefined ? String(b.gst_number).trim().toUpperCase().slice(0, 30) : null;
+    const panLast4Raw = b.pan_number_last4 !== undefined ? String(b.pan_number_last4).trim().toUpperCase().slice(-4) : null;
+
+    if (businessName !== null && businessName.length < 2) {
+      return res.status(400).json({ error: "Business name must be at least 2 characters." });
+    }
+    if (phone !== null && phone.replace(/\D/g, "").length < 10) {
+      return res.status(400).json({ error: "Please enter a valid 10-digit phone number." });
+    }
+
+    const result = await pool.query(
+      `UPDATE vendors SET
+         business_name = COALESCE($2, business_name),
+         owner_name = COALESCE($3, owner_name),
+         phone = COALESCE($4, phone),
+         city = COALESCE($5, city),
+         state = COALESCE($6, state),
+         operating_hub = COALESCE($7, operating_hub),
+         bank_account_holder = COALESCE($8, bank_account_holder),
+         bank_account_number_last4 = COALESCE($9, bank_account_number_last4),
+         bank_ifsc = COALESCE($10, bank_ifsc),
+         upi_id = COALESCE($11, upi_id),
+         gst_number = COALESCE($12, gst_number),
+         pan_number_last4 = COALESCE($13, pan_number_last4),
+         updated_at = NOW()
+       WHERE id = $1
+       RETURNING *`,
+      [
+        req.vendor.id,
+        businessName,
+        ownerName,
+        phone,
+        city,
+        state,
+        operatingHub,
+        bankHolder,
+        bankLast4Raw || null,
+        bankIfsc,
+        upiId,
+        gstNumber,
+        panLast4Raw || null,
+      ]
+    );
+    res.json({ success: true, vendor: result.rows[0] });
+  } catch (err) {
+    console.error("[PATCH /api/vendor/profile]", err.message);
+    res.status(503).json({ error: "Unable to update vendor profile." });
+  }
+});
+
+// POST /api/vendor/uploads (Approved vendor safe image/document upload — MIME + magic bytes + 5MB limit)
+app.post("/api/vendor/uploads", requireApprovedVendor, async (req, res) => {
+  try {
+    const dataUrl = String(req.body?.dataUrl || "");
+    const match = dataUrl.match(/^data:(image\/jpeg|image\/png|image\/webp|application\/pdf);base64,([A-Za-z0-9+/=]+)$/);
+    if (!match) {
+      return res.status(400).json({ error: "Only JPG, PNG, WEBP images or PDF documents are permitted." });
+    }
+    const mime = match[1];
+    const buffer = Buffer.from(match[2], "base64");
+    if (buffer.length === 0 || buffer.length > 5 * 1024 * 1024) {
+      return res.status(400).json({ error: "Uploaded file must be 5 MB or smaller." });
+    }
+
+    // Verify magic bytes match declared MIME type
+    const isJpg = buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
+    const isPng = buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47;
+    const isWebp = buffer.slice(0, 4).toString("ascii") === "RIFF" && buffer.slice(8, 12).toString("ascii") === "WEBP";
+    const isPdf = buffer.slice(0, 4).toString("ascii") === "%PDF";
+
+    const extMap = {
+      "image/jpeg": { ok: isJpg, ext: "jpg" },
+      "image/png": { ok: isPng, ext: "png" },
+      "image/webp": { ok: isWebp, ext: "webp" },
+      "application/pdf": { ok: isPdf, ext: "pdf" },
+    };
+    const check = extMap[mime];
+    if (!check || !check.ok) {
+      return res.status(400).json({ error: "File contents do not match the declared file type." });
+    }
+
+    const vendorFolder = path.join(UPLOADS_DIR, "vendors", String(req.vendor.id));
+    fs.mkdirSync(vendorFolder, { recursive: true });
+    const fileName = `${uuidv4()}.${check.ext}`;
+    fs.writeFileSync(path.join(vendorFolder, fileName), buffer);
+
+    res.status(201).json({
+      success: true,
+      url: `/uploads/vendors/${req.vendor.id}/${fileName}`,
+      mime,
+      size: buffer.length,
+    });
+  } catch (err) {
+    console.error("[POST /api/vendor/uploads]", err.message);
+    res.status(503).json({ error: "Unable to process file upload." });
+  }
+});
+
+// GET /api/vendor/vehicles (Strictly returns only the authenticated vendor's vehicles)
+app.get("/api/vendor/vehicles", requireVendorRecord, async (req, res) => {
+  try {
+    if (!pool) return res.json({ vehicles: [] });
+    const result = await pool.query(
+      `SELECT v.*,
+              COUNT(b.id) FILTER (WHERE b.status <> 'cancelled')::int AS total_bookings,
+              COALESCE(SUM(CASE WHEN b.status <> 'cancelled' THEN COALESCE(b.total_rental_payable, b.estimated_rental) ELSE 0 END), 0)::numeric AS gross_revenue
+       FROM vehicles v
+       LEFT JOIN bookings b ON (b.vehicle_id = v.id OR b.vehicle_slug = v.slug)
+       WHERE v.vendor_id = $1
+       GROUP BY v.id
+       ORDER BY v.created_at DESC`,
+      [req.vendor.id]
+    );
+    res.json({ vehicles: result.rows });
+  } catch (err) {
+    console.error("[GET /api/vendor/vehicles]", err.message);
+    res.status(503).json({ error: "Unable to load your vehicles." });
+  }
+});
+
+// POST /api/vendor/vehicles (Approved vendor submits vehicle — strictly pending & unpublished until Admin approves)
+app.post("/api/vendor/vehicles", requireApprovedVendor, async (req, res) => {
+  try {
+    if (!pool) return res.status(503).json({ error: "Database connection required." });
+    const b = req.body || {};
+    const name = String(b.name || "").trim();
+    if (name.length < 2 || name.length > 100) {
+      return res.status(400).json({ error: "Vehicle name is required (2–100 characters)." });
+    }
+    const dailyPrice = Number(b.daily_price);
+    if (!Number.isFinite(dailyPrice) || dailyPrice < 500 || dailyPrice > 250000) {
+      return res.status(400).json({ error: "Daily rental price must be between ₹500 and ₹2,50,000." });
+    }
+    const seats = Number(b.seats) || 5;
+    if (![4, 5, 6, 7].includes(seats)) {
+      return res.status(400).json({ error: "Seats must be 4, 5, 6, or 7." });
+    }
+    const year = Number(b.year) || new Date().getFullYear();
+    if (!Number.isFinite(year) || year < 2010 || year > new Date().getFullYear() + 1) {
+      return res.status(400).json({ error: "Please enter a valid manufacturing year." });
+    }
+
+    const baseSlug = String(name)
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "");
+    const slug = `${baseSlug || "vendor-car"}-${uuidv4().slice(0, 6)}`;
+
+    const imagePrimary = validateSafeUrlOrUpload(b.image_primary) || "/images/vehicles/mahindra-scorpio-n/primary.jpg";
+    const imageRear = validateSafeUrlOrUpload(b.image_rear);
+    const imageSide = validateSafeUrlOrUpload(b.image_side);
+    const imageInterior = validateSafeUrlOrUpload(b.image_interior);
+    const rcDoc = validateSafeUrlOrUpload(b.rc_document_url);
+    const insuranceDoc = validateSafeUrlOrUpload(b.insurance_document_url);
+    const permitDoc = validateSafeUrlOrUpload(b.permit_document_url);
+    const regNo = b.registration_number ? String(b.registration_number).trim().toUpperCase().slice(0, 30) : null;
+
+    // Server-enforced ownership, approval_status='pending', and is_published=FALSE
+    const result = await pool.query(
+      `INSERT INTO vehicles (
+         slug, name, variant, year, category, body_type, fuel, transmission, seats,
+         daily_price, km_per_day, extra_km_rate, security_deposit, deposit_note,
+         engine, mileage, image_primary, image_rear, image_side, image_interior,
+         registration_number, rc_document_url, insurance_document_url, permit_document_url,
+         is_available, is_published, is_featured, vendor_id, ownership_type, approval_status, submitted_at
+       ) VALUES (
+         $1,$2,$3,$4,$5,$6,$7,$8,$9,
+         $10,$11,$12,$13,$14,
+         $15,$16,$17,$18,$19,$20,
+         $21,$22,$23,$24,
+         TRUE, FALSE, FALSE, $25, 'vendor', 'pending', NOW()
+       ) RETURNING *`,
+      [
+        slug,
+        name,
+        String(b.variant || "Standard").trim().slice(0, 80),
+        year,
+        String(b.category || "SUV & Family").trim().slice(0, 50),
+        String(b.body_type || "SUV").trim().slice(0, 40),
+        String(b.fuel || "Diesel").trim().slice(0, 30),
+        String(b.transmission || "Automatic").trim().slice(0, 30),
+        seats,
+        dailyPrice,
+        Math.max(50, Number(b.km_per_day) || 220),
+        Math.max(0, Number(b.extra_km_rate) || 20),
+        b.security_deposit !== undefined && b.security_deposit !== null && b.security_deposit !== ""
+          ? Number(b.security_deposit)
+          : null,
+        String(b.deposit_note || "To be discussed manually").trim().slice(0, 200),
+        String(b.engine || "2.0L Engine").trim().slice(0, 80),
+        String(b.mileage || "15 km/l").trim().slice(0, 40),
+        imagePrimary,
+        imageRear,
+        imageSide,
+        imageInterior,
+        regNo,
+        rcDoc,
+        insuranceDoc,
+        permitDoc,
+        req.vendor.id,
+      ]
+    );
+
+    res.status(201).json({
+      success: true,
+      vehicle: result.rows[0],
+      message: "Vehicle submitted for Admin approval. It will remain hidden from public listings until approved.",
+    });
+  } catch (err) {
+    console.error("[POST /api/vendor/vehicles]", err.message);
+    res.status(503).json({ error: "Unable to submit vehicle right now." });
+  }
+});
+
+// PUT /api/vendor/vehicles/:slug (Approved vendor edits or resubmits ONLY their own vehicle)
+app.put("/api/vendor/vehicles/:slug", requireApprovedVendor, async (req, res) => {
+  try {
+    if (!pool) return res.status(503).json({ error: "Database connection required." });
+    const slug = String(req.params.slug || "").trim();
+    const existingRes = await pool.query(
+      `SELECT * FROM vehicles WHERE slug = $1 AND vendor_id = $2 LIMIT 1`,
+      [slug, req.vendor.id]
+    );
+    if (existingRes.rows.length === 0) {
+      return res.status(404).json({ error: "Vehicle not found in your vendor fleet." });
+    }
+    const existing = existingRes.rows[0];
+    const b = req.body || {};
+
+    // Determine if this is an availability-only toggle vs. spec/pricing edit or resubmission
+    const editableSpecKeys = [
+      "name",
+      "variant",
+      "year",
+      "category",
+      "body_type",
+      "fuel",
+      "transmission",
+      "seats",
+      "daily_price",
+      "km_per_day",
+      "extra_km_rate",
+      "security_deposit",
+      "deposit_note",
+      "engine",
+      "mileage",
+      "image_primary",
+      "image_rear",
+      "image_side",
+      "image_interior",
+      "registration_number",
+      "rc_document_url",
+      "insurance_document_url",
+      "permit_document_url",
+    ];
+    const hasSpecChanges = editableSpecKeys.some((k) => b[k] !== undefined);
+
+    if (b.daily_price !== undefined) {
+      const p = Number(b.daily_price);
+      if (!Number.isFinite(p) || p < 500 || p > 250000) {
+        return res.status(400).json({ error: "Daily rental price must be between ₹500 and ₹2,50,000." });
+      }
+    }
+    if (b.seats !== undefined && ![4, 5, 6, 7].includes(Number(b.seats))) {
+      return res.status(400).json({ error: "Seats must be 4, 5, 6, or 7." });
+    }
+
+    // Security: Vendors can NEVER self-approve or self-publish.
+    // Resubmitting a rejected car or changing core specs/price returns it to pending review & unpublishes it.
+    let nextApprovalStatus = existing.approval_status;
+    let nextIsPublished = existing.is_published;
+    let nextResubmissions = Number(existing.resubmission_count || 0);
+    let nextApprovalNotes = existing.approval_notes;
+
+    if (existing.approval_status === "rejected" && (hasSpecChanges || b.resubmit === true)) {
+      nextApprovalStatus = "pending";
+      nextIsPublished = false;
+      nextResubmissions += 1;
+      nextApprovalNotes = null;
+    } else if (existing.approval_status === "approved" && hasSpecChanges) {
+      nextApprovalStatus = "pending";
+      nextIsPublished = false;
+      nextResubmissions += 1;
+    } else if (existing.approval_status !== "approved") {
+      nextIsPublished = false;
+    }
+
+    const updated = await pool.query(
+      `UPDATE vehicles SET
+         name = COALESCE($3, name),
+         variant = COALESCE($4, variant),
+         year = COALESCE($5, year),
+         category = COALESCE($6, category),
+         body_type = COALESCE($7, body_type),
+         fuel = COALESCE($8, fuel),
+         transmission = COALESCE($9, transmission),
+         seats = COALESCE($10, seats),
+         daily_price = COALESCE($11, daily_price),
+         km_per_day = COALESCE($12, km_per_day),
+         extra_km_rate = COALESCE($13, extra_km_rate),
+         deposit_note = COALESCE($14, deposit_note),
+         engine = COALESCE($15, engine),
+         mileage = COALESCE($16, mileage),
+         image_primary = COALESCE($17, image_primary),
+         image_rear = COALESCE($18, image_rear),
+         image_side = COALESCE($19, image_side),
+         image_interior = COALESCE($20, image_interior),
+         registration_number = COALESCE($21, registration_number),
+         rc_document_url = COALESCE($22, rc_document_url),
+         insurance_document_url = COALESCE($23, insurance_document_url),
+         permit_document_url = COALESCE($24, permit_document_url),
+         is_available = COALESCE($25, is_available),
+         approval_status = $26,
+         is_published = $27,
+         resubmission_count = $28,
+         approval_notes = $29,
+         updated_at = NOW()
+       WHERE id = $1 AND vendor_id = $2
+       RETURNING *`,
+      [
+        existing.id,
+        req.vendor.id,
+        b.name !== undefined ? String(b.name).trim().slice(0, 100) : null,
+        b.variant !== undefined ? String(b.variant).trim().slice(0, 80) : null,
+        b.year !== undefined ? Number(b.year) : null,
+        b.category !== undefined ? String(b.category).trim().slice(0, 50) : null,
+        b.body_type !== undefined ? String(b.body_type).trim().slice(0, 40) : null,
+        b.fuel !== undefined ? String(b.fuel).trim().slice(0, 30) : null,
+        b.transmission !== undefined ? String(b.transmission).trim().slice(0, 30) : null,
+        b.seats !== undefined ? Number(b.seats) : null,
+        b.daily_price !== undefined ? Number(b.daily_price) : null,
+        b.km_per_day !== undefined ? Math.max(50, Number(b.km_per_day)) : null,
+        b.extra_km_rate !== undefined ? Math.max(0, Number(b.extra_km_rate)) : null,
+        b.deposit_note !== undefined ? String(b.deposit_note).trim().slice(0, 200) : null,
+        b.engine !== undefined ? String(b.engine).trim().slice(0, 80) : null,
+        b.mileage !== undefined ? String(b.mileage).trim().slice(0, 40) : null,
+        b.image_primary !== undefined ? validateSafeUrlOrUpload(b.image_primary) : null,
+        b.image_rear !== undefined ? validateSafeUrlOrUpload(b.image_rear) : null,
+        b.image_side !== undefined ? validateSafeUrlOrUpload(b.image_side) : null,
+        b.image_interior !== undefined ? validateSafeUrlOrUpload(b.image_interior) : null,
+        b.registration_number !== undefined ? String(b.registration_number).trim().toUpperCase().slice(0, 30) : null,
+        b.rc_document_url !== undefined ? validateSafeUrlOrUpload(b.rc_document_url) : null,
+        b.insurance_document_url !== undefined ? validateSafeUrlOrUpload(b.insurance_document_url) : null,
+        b.permit_document_url !== undefined ? validateSafeUrlOrUpload(b.permit_document_url) : null,
+        b.is_available !== undefined ? Boolean(b.is_available) : null,
+        nextApprovalStatus,
+        nextIsPublished,
+        nextResubmissions,
+        nextApprovalNotes,
+      ]
+    );
+
+    res.json({
+      success: true,
+      vehicle: updated.rows[0],
+      requiresReview: nextApprovalStatus === "pending",
+    });
+  } catch (err) {
+    console.error("[PUT /api/vendor/vehicles/:slug]", err.message);
+    res.status(503).json({ error: "Unable to update vehicle." });
+  }
+});
+
+// GET /api/vendor/bookings (Strictly read-only, scoped to vendor's vehicles, customer PII minimized)
+app.get("/api/vendor/bookings", requireVendorRecord, async (req, res) => {
+  try {
+    if (!pool) return res.json({ bookings: [] });
+    const commissionRate = Number(req.vendor.commission_rate_percent ?? 20);
+    const result = await pool.query(
+      `SELECT
+         b.id,
+         b.booking_reference,
+         b.customer_name,
+         b.vehicle_name,
+         b.vehicle_slug,
+         v.registration_number,
+         b.pickup_location,
+         b.drop_location,
+         b.pickup_date,
+         b.return_date,
+         b.pickup_time,
+         b.return_time,
+         b.rental_days,
+         b.included_km,
+         COALESCE(b.total_rental_payable, b.estimated_rental)::numeric AS total_rental_payable,
+         b.status,
+         b.payment_status,
+         b.created_at
+       FROM bookings b
+       INNER JOIN vehicles v ON (b.vehicle_id = v.id OR b.vehicle_slug = v.slug)
+       WHERE v.vendor_id = $1
+       ORDER BY b.created_at DESC`,
+      [req.vendor.id]
+    );
+
+    const sanitized = result.rows.map((row) => {
+      const gross = Number(row.total_rental_payable || 0);
+      const commission = Math.round((gross * commissionRate) / 100);
+      const vendorNet = Math.max(0, gross - commission);
+      return {
+        id: row.id,
+        booking_reference: row.booking_reference,
+        guest_label: maskCustomerNameForVendor(row.customer_name),
+        vehicle_name: row.vehicle_name,
+        vehicle_slug: row.vehicle_slug,
+        registration_number: row.registration_number || "—",
+        pickup_location: row.pickup_location,
+        drop_location: row.drop_location,
+        pickup_date: row.pickup_date,
+        return_date: row.return_date,
+        pickup_time: row.pickup_time,
+        return_time: row.return_time,
+        rental_days: row.rental_days,
+        included_km: row.included_km,
+        total_rental_payable: gross,
+        platform_commission: row.status === "cancelled" ? 0 : commission,
+        vendor_net_amount: row.status === "cancelled" ? 0 : vendorNet,
+        status: row.status,
+        payment_status: row.payment_status,
+        created_at: row.created_at,
+      };
+    });
+
+    res.json({ bookings: sanitized, commissionRatePercent: commissionRate });
+  } catch (err) {
+    console.error("[GET /api/vendor/bookings]", err.message);
+    res.status(503).json({ error: "Unable to load vendor bookings." });
+  }
+});
+
+// GET /api/vendor/earnings (Real database-derived earnings, commission & payout ledger — zero fake figures)
+app.get("/api/vendor/earnings", requireVendorRecord, async (req, res) => {
+  try {
+    const commissionRate = Number(req.vendor.commission_rate_percent ?? 20);
+    const vendorSharePercent = Math.max(0, 100 - commissionRate);
+    if (!pool) {
+      return res.json({
+        commissionRatePercent: commissionRate,
+        vendorSharePercent,
+        grossRentalRevenue: 0,
+        realizedRevenue: 0,
+        platformCommission: 0,
+        netVendorEarnings: 0,
+        totalPaidOut: 0,
+        pendingPayoutBalance: 0,
+        completedTrips: 0,
+        activeTrips: 0,
+        perVehicle: [],
+        payouts: [],
+      });
+    }
+
+    const [aggRes, perVehicleRes, payoutsRes] = await Promise.all([
+      pool.query(
+        `SELECT
+           COUNT(*) FILTER (WHERE b.status = 'completed')::int AS completed_trips,
+           COUNT(*) FILTER (WHERE b.status IN ('confirmed', 'active'))::int AS active_trips,
+           COALESCE(SUM(CASE WHEN b.status <> 'cancelled' THEN COALESCE(b.total_rental_payable, b.estimated_rental) ELSE 0 END), 0)::numeric AS gross_revenue,
+           COALESCE(SUM(CASE WHEN b.status = 'completed' OR b.payment_status IN ('paid_cash', 'paid_transfer') THEN CASE WHEN b.status <> 'cancelled' THEN COALESCE(b.total_rental_payable, b.estimated_rental) ELSE 0 END ELSE 0 END), 0)::numeric AS realized_revenue
+         FROM bookings b
+         INNER JOIN vehicles v ON (b.vehicle_id = v.id OR b.vehicle_slug = v.slug)
+         WHERE v.vendor_id = $1`,
+        [req.vendor.id]
+      ),
+      pool.query(
+        `SELECT
+           v.id,
+           v.slug,
+           v.name,
+           v.registration_number,
+           v.approval_status,
+           v.is_published,
+           COUNT(b.id) FILTER (WHERE b.status <> 'cancelled')::int AS trips,
+           COALESCE(SUM(CASE WHEN b.status <> 'cancelled' THEN COALESCE(b.total_rental_payable, b.estimated_rental) ELSE 0 END), 0)::numeric AS gross_revenue
+         FROM vehicles v
+         LEFT JOIN bookings b ON (b.vehicle_id = v.id OR b.vehicle_slug = v.slug)
+         WHERE v.vendor_id = $1
+         GROUP BY v.id
+         ORDER BY gross_revenue DESC, v.created_at DESC`,
+        [req.vendor.id]
+      ),
+      pool.query(
+        `SELECT * FROM vendor_payouts WHERE vendor_id = $1 ORDER BY created_at DESC`,
+        [req.vendor.id]
+      ),
+    ]);
+
+    const agg = aggRes.rows[0] || {};
+    const grossRentalRevenue = Number(agg.gross_revenue || 0);
+    const realizedRevenue = Number(agg.realized_revenue || 0);
+    const platformCommission = Math.round((grossRentalRevenue * commissionRate) / 100);
+    const netVendorEarnings = Math.max(0, grossRentalRevenue - platformCommission);
+    const realizedNetEarnings = Math.max(0, realizedRevenue - Math.round((realizedRevenue * commissionRate) / 100));
+
+    const totalPaidOut = payoutsRes.rows
+      .filter((p) => p.status === "paid")
+      .reduce((sum, p) => sum + Number(p.amount || 0), 0);
+    const pendingPayoutBalance = Math.max(0, realizedNetEarnings - totalPaidOut);
+
+    const perVehicle = perVehicleRes.rows.map((v) => {
+      const gross = Number(v.gross_revenue || 0);
+      const net = Math.max(0, gross - Math.round((gross * commissionRate) / 100));
+      return {
+        id: v.id,
+        slug: v.slug,
+        name: v.name,
+        registration_number: v.registration_number || "—",
+        approval_status: v.approval_status,
+        is_published: v.is_published,
+        trips: v.trips || 0,
+        gross_revenue: gross,
+        net_earnings: net,
+      };
+    });
+
+    res.json({
+      commissionRatePercent: commissionRate,
+      vendorSharePercent,
+      grossRentalRevenue,
+      realizedRevenue,
+      platformCommission,
+      netVendorEarnings,
+      realizedNetEarnings,
+      totalPaidOut,
+      pendingPayoutBalance,
+      completedTrips: agg.completed_trips || 0,
+      activeTrips: agg.active_trips || 0,
+      perVehicle,
+      payouts: payoutsRes.rows,
+    });
+  } catch (err) {
+    console.error("[GET /api/vendor/earnings]", err.message);
+    res.status(503).json({ error: "Unable to calculate vendor earnings." });
   }
 });
 

@@ -27,7 +27,7 @@ export function WorkspaceDialog({
 }) {
   const navigate = useNavigate();
   const shouldReduceMotion = useReducedMotion();
-  const { login, register, requestPasswordReset, resetPassword } = useAuth();
+  const { user, login, register, requestPasswordReset, resetPassword } = useAuth();
   const dialogRef = useRef<HTMLElement>(null);
 
   const [view, setView] = useState(mode);
@@ -240,8 +240,48 @@ export function WorkspaceDialog({
     }
   }
 
-  function handlePartnerSubmit(event: FormEvent<HTMLFormElement>) {
+  async function handlePartnerSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    const formData = new FormData(event.currentTarget);
+    const ownerName = String(formData.get("name") || "").trim();
+    const businessName = String(formData.get("organization") || ownerName).trim();
+    const phone = String(formData.get("phone") || "").trim();
+    const interest = String(formData.get("interest") || "");
+
+    if (interest.includes("Attach") && user) {
+      try {
+        const res = await fetch("/api/vendor/apply", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          credentials: "include",
+          body: JSON.stringify({ business_name: businessName, owner_name: ownerName, phone }),
+        });
+        const data = await res.json().catch(() => null);
+        if (res.ok || res.status === 409) {
+          setPartnerNotice(data?.message || "Application saved! Opening your Vendor Portal...");
+          setTimeout(() => {
+            onClose();
+            navigate("/vendor");
+          }, 1000);
+          return;
+        }
+        setPartnerNotice(data?.error || "Please complete your application in the Vendor Portal.");
+        return;
+      } catch {
+        setPartnerNotice("Unable to submit right now. Please try again.");
+        return;
+      }
+    }
+
+    if (interest.includes("Attach") && !user) {
+      setPartnerNotice("Please sign in or create an account to submit a fleet partner application.");
+      setTimeout(() => {
+        setView("login");
+        setAuthMode("signup");
+      }, 900);
+      return;
+    }
+
     setPartnerNotice("Enquiry received. Our Lucknow travel desk will reach out shortly.");
     setTimeout(() => onClose(), 1500);
   }
@@ -349,290 +389,290 @@ export function WorkspaceDialog({
             {/* RIGHT PANEL — AUTHENTICATION FORM (EMAIL + PASSWORD ONLY) */}
             <div className="heritage-auth-form-panel">
               <div className="heritage-auth-form-inner">
-              <div className="heritage-auth-brand">
-                <span aria-hidden="true" className="brand-monogram">DYD</span>
-                <div className="heritage-auth-brand-text">
-                  <span className="brand-caption">DRIVE YOUR DREAMS</span>
-                  <span className="heritage-auth-brand-sub">LUCKNOW · LUXURY MOBILITY</span>
-                </div>
-              </div>
-
-              <AnimatePresence mode="wait">
-                <motion.div
-                  animate={{ opacity: 1, y: 0 }}
-                  className="heritage-auth-mode-wrap"
-                  exit={{ opacity: 0, y: shouldReduceMotion ? 0 : -6 }}
-                  initial={{ opacity: 0, y: shouldReduceMotion ? 0 : 8 }}
-                  key={authMode}
-                  transition={{ duration: 0.22, ease: LUXURY_EASE }}
-                >
-                  <div className="heritage-auth-header">
-                    <h2 id="platform-dialog-title" className="heritage-auth-heading">
-                      {authMode === "login" && "Login to Continue"}
-                      {authMode === "signup" && "Create Your Account"}
-                      {authMode === "forgot" && "Forgot Password"}
-                      {authMode === "reset" && "Reset Your Password"}
-                    </h2>
-                    <p className="heritage-auth-subtitle">
-                      {authMode === "login" && "Access your account to book, manage and more."}
-                      {authMode === "signup" && "Register with Drive Your Dreams to reserve and manage your journeys."}
-                      {authMode === "forgot" && "Enter your registered email address to receive a password reset code."}
-                      {authMode === "reset" && "Enter your 6-digit reset code and choose a new password."}
-                    </p>
+                <div className="heritage-auth-brand">
+                  <span aria-hidden="true" className="brand-monogram">DYD</span>
+                  <div className="heritage-auth-brand-text">
+                    <span className="brand-caption">DRIVE YOUR DREAMS</span>
+                    <span className="heritage-auth-brand-sub">LUCKNOW · LUXURY MOBILITY</span>
                   </div>
+                </div>
 
-                  {errorMessage && (
-                    <div className="heritage-auth-alert heritage-auth-alert--error" role="alert">
-                      <AlertCircle size={16} />
-                      <span>{errorMessage}</span>
+                <AnimatePresence mode="wait">
+                  <motion.div
+                    animate={{ opacity: 1, y: 0 }}
+                    className="heritage-auth-mode-wrap"
+                    exit={{ opacity: 0, y: shouldReduceMotion ? 0 : -6 }}
+                    initial={{ opacity: 0, y: shouldReduceMotion ? 0 : 8 }}
+                    key={authMode}
+                    transition={{ duration: 0.22, ease: LUXURY_EASE }}
+                  >
+                    <div className="heritage-auth-header">
+                      <h2 id="platform-dialog-title" className="heritage-auth-heading">
+                        {authMode === "login" && "Login to Continue"}
+                        {authMode === "signup" && "Create Your Account"}
+                        {authMode === "forgot" && "Forgot Password"}
+                        {authMode === "reset" && "Reset Your Password"}
+                      </h2>
+                      <p className="heritage-auth-subtitle">
+                        {authMode === "login" && "Access your account to book, manage and more."}
+                        {authMode === "signup" && "Register with Drive Your Dreams to reserve and manage your journeys."}
+                        {authMode === "forgot" && "Enter your registered email address to receive a password reset code."}
+                        {authMode === "reset" && "Enter your 6-digit reset code and choose a new password."}
+                      </p>
                     </div>
-                  )}
 
-                  {successMessage && (
-                    <div className="heritage-auth-alert heritage-auth-alert--success" role="status">
-                      <CheckCircle2 size={16} />
-                      <span>{successMessage}</span>
-                    </div>
-                  )}
+                    {errorMessage && (
+                      <div className="heritage-auth-alert heritage-auth-alert--error" role="alert">
+                        <AlertCircle size={16} />
+                        <span>{errorMessage}</span>
+                      </div>
+                    )}
 
-                  {devResetHint && authMode === "reset" && (
-                    <div className="heritage-auth-dev-hint" role="status">
-                      Development reset code: <strong>{devResetHint}</strong>
-                    </div>
-                  )}
+                    {successMessage && (
+                      <div className="heritage-auth-alert heritage-auth-alert--success" role="status">
+                        <CheckCircle2 size={16} />
+                        <span>{successMessage}</span>
+                      </div>
+                    )}
 
-                  <form className="heritage-auth-form" onSubmit={handleAuthSubmit} noValidate>
-                    {authMode === "signup" && (
+                    {devResetHint && authMode === "reset" && (
+                      <div className="heritage-auth-dev-hint" role="status">
+                        Development reset code: <strong>{devResetHint}</strong>
+                      </div>
+                    )}
+
+                    <form className="heritage-auth-form" onSubmit={handleAuthSubmit} noValidate>
+                      {authMode === "signup" && (
+                        <div className="heritage-field">
+                          <label htmlFor="auth-full-name">Full Name</label>
+                          <div className="heritage-input-wrap">
+                            <UserIcon size={16} className="heritage-input-icon" />
+                            <input
+                              id="auth-full-name"
+                              name="fullName"
+                              type="text"
+                              autoComplete="name"
+                              placeholder="Enter your full name"
+                              value={fullName}
+                              onChange={(e) => setFullName(e.target.value)}
+                              required
+                            />
+                          </div>
+                        </div>
+                      )}
+
                       <div className="heritage-field">
-                        <label htmlFor="auth-full-name">Full Name</label>
+                        <label htmlFor="auth-email">Email Address</label>
                         <div className="heritage-input-wrap">
-                          <UserIcon size={16} className="heritage-input-icon" />
+                          <Mail size={16} className="heritage-input-icon" />
                           <input
-                            id="auth-full-name"
-                            name="fullName"
-                            type="text"
-                            autoComplete="name"
-                            placeholder="Enter your full name"
-                            value={fullName}
-                            onChange={(e) => setFullName(e.target.value)}
+                            id="auth-email"
+                            name="email"
+                            type="email"
+                            autoComplete="email"
+                            placeholder="you@example.com"
+                            value={email}
+                            onChange={(e) => setEmail(e.target.value)}
                             required
                           />
                         </div>
                       </div>
-                    )}
 
-                    <div className="heritage-field">
-                      <label htmlFor="auth-email">Email Address</label>
-                      <div className="heritage-input-wrap">
-                        <Mail size={16} className="heritage-input-icon" />
-                        <input
-                          id="auth-email"
-                          name="email"
-                          type="email"
-                          autoComplete="email"
-                          placeholder="you@example.com"
-                          value={email}
-                          onChange={(e) => setEmail(e.target.value)}
-                          required
-                        />
-                      </div>
-                    </div>
-
-                    {authMode === "signup" && (
-                      <div className="heritage-field">
-                        <label htmlFor="auth-phone">Phone Number</label>
-                        <div className="heritage-input-wrap">
-                          <Phone size={16} className="heritage-input-icon" />
-                          <input
-                            id="auth-phone"
-                            name="phone"
-                            type="tel"
-                            autoComplete="tel"
-                            placeholder="+91 98765 43210"
-                            value={phone}
-                            onChange={(e) => setPhone(e.target.value)}
-                            required
-                          />
+                      {authMode === "signup" && (
+                        <div className="heritage-field">
+                          <label htmlFor="auth-phone">Phone Number</label>
+                          <div className="heritage-input-wrap">
+                            <Phone size={16} className="heritage-input-icon" />
+                            <input
+                              id="auth-phone"
+                              name="phone"
+                              type="tel"
+                              autoComplete="tel"
+                              placeholder="+91 98765 43210"
+                              value={phone}
+                              onChange={(e) => setPhone(e.target.value)}
+                              required
+                            />
+                          </div>
                         </div>
-                      </div>
-                    )}
+                      )}
 
-                    {authMode === "reset" && (
-                      <div className="heritage-field">
-                        <label htmlFor="auth-reset-code">6-Digit Reset Code</label>
-                        <div className="heritage-input-wrap">
-                          <KeyRound size={16} className="heritage-input-icon" />
-                          <input
-                            id="auth-reset-code"
-                            name="resetCode"
-                            type="text"
-                            inputMode="numeric"
-                            placeholder="Enter 6-digit code"
-                            value={resetCode}
-                            onChange={(e) => setResetCode(e.target.value)}
-                            required
-                          />
+                      {authMode === "reset" && (
+                        <div className="heritage-field">
+                          <label htmlFor="auth-reset-code">6-Digit Reset Code</label>
+                          <div className="heritage-input-wrap">
+                            <KeyRound size={16} className="heritage-input-icon" />
+                            <input
+                              id="auth-reset-code"
+                              name="resetCode"
+                              type="text"
+                              inputMode="numeric"
+                              placeholder="Enter 6-digit code"
+                              value={resetCode}
+                              onChange={(e) => setResetCode(e.target.value)}
+                              required
+                            />
+                          </div>
                         </div>
-                      </div>
-                    )}
+                      )}
 
-                    {(authMode === "login" || authMode === "signup" || authMode === "reset") && (
-                      <div className="heritage-field">
-                        <label htmlFor="auth-password">
-                          {authMode === "reset" ? "New Password" : "Password"}
-                        </label>
-                        <div className="heritage-input-wrap">
-                          <Lock size={16} className="heritage-input-icon" />
-                          <input
-                            id="auth-password"
-                            name="password"
-                            type={showPassword ? "text" : "password"}
-                            autoComplete={authMode === "login" ? "current-password" : "new-password"}
-                            placeholder={authMode === "login" ? "Enter your password" : "Minimum 8 characters"}
-                            value={password}
-                            onChange={(e) => setPassword(e.target.value)}
-                            required
-                          />
+                      {(authMode === "login" || authMode === "signup" || authMode === "reset") && (
+                        <div className="heritage-field">
+                          <label htmlFor="auth-password">
+                            {authMode === "reset" ? "New Password" : "Password"}
+                          </label>
+                          <div className="heritage-input-wrap">
+                            <Lock size={16} className="heritage-input-icon" />
+                            <input
+                              id="auth-password"
+                              name="password"
+                              type={showPassword ? "text" : "password"}
+                              autoComplete={authMode === "login" ? "current-password" : "new-password"}
+                              placeholder={authMode === "login" ? "Enter your password" : "Minimum 8 characters"}
+                              value={password}
+                              onChange={(e) => setPassword(e.target.value)}
+                              required
+                            />
+                            <button
+                              aria-label={showPassword ? "Hide password" : "Show password"}
+                              className="heritage-password-toggle"
+                              onClick={() => setShowPassword((prev) => !prev)}
+                              type="button"
+                            >
+                              {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                      {(authMode === "signup" || authMode === "reset") && (
+                        <div className="heritage-field">
+                          <label htmlFor="auth-confirm-password">Confirm Password</label>
+                          <div className="heritage-input-wrap">
+                            <Lock size={16} className="heritage-input-icon" />
+                            <input
+                              id="auth-confirm-password"
+                              name="confirmPassword"
+                              type={showConfirmPassword ? "text" : "password"}
+                              autoComplete="new-password"
+                              placeholder="Re-enter your password"
+                              value={confirmPassword}
+                              onChange={(e) => setConfirmPassword(e.target.value)}
+                              required
+                            />
+                            <button
+                              aria-label={showConfirmPassword ? "Hide confirm password" : "Show confirm password"}
+                              className="heritage-password-toggle"
+                              onClick={() => setShowConfirmPassword((prev) => !prev)}
+                              type="button"
+                            >
+                              {showConfirmPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                      {authMode === "login" && (
+                        <div className="heritage-auth-options">
+                          <label className="heritage-remember-label">
+                            <input
+                              type="checkbox"
+                              checked={rememberMe}
+                              onChange={(e) => setRememberMe(e.target.checked)}
+                            />
+                            <span>Remember Me</span>
+                          </label>
                           <button
-                            aria-label={showPassword ? "Hide password" : "Show password"}
-                            className="heritage-password-toggle"
-                            onClick={() => setShowPassword((prev) => !prev)}
+                            className="heritage-forgot-link"
+                            onClick={() => switchAuthMode("forgot")}
                             type="button"
                           >
-                            {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+                            Forgot Password?
                           </button>
                         </div>
-                      </div>
-                    )}
+                      )}
 
-                    {(authMode === "signup" || authMode === "reset") && (
-                      <div className="heritage-field">
-                        <label htmlFor="auth-confirm-password">Confirm Password</label>
-                        <div className="heritage-input-wrap">
-                          <Lock size={16} className="heritage-input-icon" />
-                          <input
-                            id="auth-confirm-password"
-                            name="confirmPassword"
-                            type={showConfirmPassword ? "text" : "password"}
-                            autoComplete="new-password"
-                            placeholder="Re-enter your password"
-                            value={confirmPassword}
-                            onChange={(e) => setConfirmPassword(e.target.value)}
-                            required
-                          />
+                      <motion.button
+                        className="heritage-gold-btn"
+                        disabled={isSubmitting}
+                        type="submit"
+                        whileHover={shouldReduceMotion || isSubmitting ? undefined : { y: -1.5 }}
+                        whileTap={shouldReduceMotion || isSubmitting ? undefined : TACTILE_TAP}
+                      >
+                        {isSubmitting ? (
+                          <>
+                            <Loader2 size={16} className="heritage-spin" />
+                            <span>
+                              {authMode === "login" && "Signing In..."}
+                              {authMode === "signup" && "Creating Account..."}
+                              {authMode === "forgot" && "Sending Reset Code..."}
+                              {authMode === "reset" && "Updating Password..."}
+                            </span>
+                          </>
+                        ) : (
+                          <>
+                            <span>
+                              {authMode === "login" && "Login"}
+                              {authMode === "signup" && "Create Account"}
+                              {authMode === "forgot" && "Send Reset Code"}
+                              {authMode === "reset" && "Update Password"}
+                            </span>
+                            <ArrowIcon />
+                          </>
+                        )}
+                      </motion.button>
+                    </form>
+
+                    <div className="heritage-auth-footer">
+                      {authMode === "login" && (
+                        <>
+                          <span>Don&apos;t have an account?</span>
                           <button
-                            aria-label={showConfirmPassword ? "Hide confirm password" : "Show confirm password"}
-                            className="heritage-password-toggle"
-                            onClick={() => setShowConfirmPassword((prev) => !prev)}
+                            className="heritage-switch-link"
+                            onClick={() => switchAuthMode("signup")}
                             type="button"
                           >
-                            {showConfirmPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+                            Sign Up
                           </button>
-                        </div>
-                      </div>
-                    )}
-
-                    {authMode === "login" && (
-                      <div className="heritage-auth-options">
-                        <label className="heritage-remember-label">
-                          <input
-                            type="checkbox"
-                            checked={rememberMe}
-                            onChange={(e) => setRememberMe(e.target.checked)}
-                          />
-                          <span>Remember Me</span>
-                        </label>
-                        <button
-                          className="heritage-forgot-link"
-                          onClick={() => switchAuthMode("forgot")}
-                          type="button"
-                        >
-                          Forgot Password?
-                        </button>
-                      </div>
-                    )}
-
-                    <motion.button
-                      className="heritage-gold-btn"
-                      disabled={isSubmitting}
-                      type="submit"
-                      whileHover={shouldReduceMotion || isSubmitting ? undefined : { y: -1.5 }}
-                      whileTap={shouldReduceMotion || isSubmitting ? undefined : TACTILE_TAP}
-                    >
-                      {isSubmitting ? (
-                        <>
-                          <Loader2 size={16} className="heritage-spin" />
-                          <span>
-                            {authMode === "login" && "Signing In..."}
-                            {authMode === "signup" && "Creating Account..."}
-                            {authMode === "forgot" && "Sending Reset Code..."}
-                            {authMode === "reset" && "Updating Password..."}
-                          </span>
-                        </>
-                      ) : (
-                        <>
-                          <span>
-                            {authMode === "login" && "Login"}
-                            {authMode === "signup" && "Create Account"}
-                            {authMode === "forgot" && "Send Reset Code"}
-                            {authMode === "reset" && "Update Password"}
-                          </span>
-                          <ArrowIcon />
                         </>
                       )}
-                    </motion.button>
-                  </form>
+                      {authMode === "signup" && (
+                        <>
+                          <span>Already have an account?</span>
+                          <button
+                            className="heritage-switch-link"
+                            onClick={() => switchAuthMode("login")}
+                            type="button"
+                          >
+                            Login
+                          </button>
+                        </>
+                      )}
+                      {(authMode === "forgot" || authMode === "reset") && (
+                        <>
+                          <span>Remembered your password?</span>
+                          <button
+                            className="heritage-switch-link"
+                            onClick={() => switchAuthMode("login")}
+                            type="button"
+                          >
+                            Back to Login
+                          </button>
+                        </>
+                      )}
+                    </div>
 
-                  <div className="heritage-auth-footer">
-                    {authMode === "login" && (
-                      <>
-                        <span>Don&apos;t have an account?</span>
-                        <button
-                          className="heritage-switch-link"
-                          onClick={() => switchAuthMode("signup")}
-                          type="button"
-                        >
-                          Sign Up
-                        </button>
-                      </>
-                    )}
-                    {authMode === "signup" && (
-                      <>
-                        <span>Already have an account?</span>
-                        <button
-                          className="heritage-switch-link"
-                          onClick={() => switchAuthMode("login")}
-                          type="button"
-                        >
-                          Login
-                        </button>
-                      </>
-                    )}
-                    {(authMode === "forgot" || authMode === "reset") && (
-                      <>
-                        <span>Remembered your password?</span>
-                        <button
-                          className="heritage-switch-link"
-                          onClick={() => switchAuthMode("login")}
-                          type="button"
-                        >
-                          Back to Login
-                        </button>
-                      </>
-                    )}
-                  </div>
-
-                  <div className="heritage-guest-row">
-                    <button
-                      className="heritage-guest-btn"
-                      onClick={onClose}
-                      type="button"
-                    >
-                      Continue as Guest
-                    </button>
-                  </div>
-                </motion.div>
-              </AnimatePresence>
+                    <div className="heritage-guest-row">
+                      <button
+                        className="heritage-guest-btn"
+                        onClick={onClose}
+                        type="button"
+                      >
+                        Continue as Guest
+                      </button>
+                    </div>
+                  </motion.div>
+                </AnimatePresence>
               </div>
             </div>
           </div>

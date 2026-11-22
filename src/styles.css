@@ -10494,3 +10494,62 @@ body,
     grid-template-columns: 1fr;
   }
 }
+
+
+/* ============================================================================
+   PHASE 6 — VENDOR PORTAL STATUS BANNERS & DOCUMENT UPLOADS
+   ============================================================================ */
+
+.vendor-status-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.75rem;
+  padding: 0.95rem 1.15rem;
+  border-radius: 12px;
+  margin-bottom: 1.15rem;
+  border: 1px solid rgba(201, 161, 91, 0.35);
+  background: rgba(201, 161, 91, 0.1);
+  color: #3e2518;
+}
+
+.vendor-status-banner svg {
+  flex-shrink: 0;
+  margin-top: 0.15rem;
+}
+
+.vendor-status-banner p {
+  margin: 0.25rem 0 0;
+  font-size: 0.88rem;
+  line-height: 1.45;
+}
+
+.vendor-status-banner--rejected,
+.vendor-status-banner--suspended {
+  border-color: rgba(163, 42, 42, 0.35);
+  background: rgba(163, 42, 42, 0.08);
+  color: #6b1d1d;
+}
+
+.vendor-upload-group {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  margin-top: 0.35rem;
+}
+
+.vendor-upload-row {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+.vendor-upload-row input {
+  flex: 1;
+  min-width: 0;
+}
+
+.vendor-upload-btn {
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+}

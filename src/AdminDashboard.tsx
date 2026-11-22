@@ -411,6 +411,29 @@ export function AdminDashboard({ onOpenLogin }: { onOpenLogin?: () => void }) {
     await loadAdminData();
   }
 
+  async function handleRecordVendorPayout(vendorId: string, businessName: string) {
+    const amtStr = prompt(`Enter payout amount (₹) for ${businessName}:`);
+    if (!amtStr) return;
+    const amount = Number(amtStr);
+    if (!Number.isFinite(amount) || amount <= 0) {
+      showToast("Please enter a valid positive payout amount.", "error");
+      return;
+    }
+    const transaction_reference = prompt("Optional UTR / bank transaction reference:") || undefined;
+    const res = await fetch(`/api/admin/vendors/${encodeURIComponent(vendorId)}/payouts`, {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ amount, status: "paid", payment_method: "bank_transfer", transaction_reference }),
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok) {
+      showToast(data?.error || "Unable to record vendor payout.", "error");
+      return;
+    }
+    showToast(`Recorded ₹${new Intl.NumberFormat("en-IN").format(amount)} payout for ${businessName}.`);
+  }
+
   async function handleVehicleApproval(slug: string, approval_status: "approved" | "rejected") {
     let approval_notes: string | undefined;
     if (approval_status === "rejected") {
@@ -1033,13 +1056,22 @@ export function AdminDashboard({ onOpenLogin }: { onOpenLogin?: () => void }) {
                               </button>
                             )}
                             {vn.status === "approved" && (
-                              <button
-                                className="dash-action-btn"
-                                onClick={() => handleVendorStatus(vn.id, "suspended")}
-                                type="button"
-                              >
-                                Suspend
-                              </button>
+                              <>
+                                <button
+                                  className="dash-action-btn"
+                                  onClick={() => handleRecordVendorPayout(vn.id, vn.business_name)}
+                                  type="button"
+                                >
+                                  Record Payout
+                                </button>
+                                <button
+                                  className="dash-action-btn"
+                                  onClick={() => handleVendorStatus(vn.id, "suspended")}
+                                  type="button"
+                                >
+                                  Suspend
+                                </button>
+                              </>
                             )}
                           </div>
                         </td>
