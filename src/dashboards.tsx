@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "re
 import { Link, useNavigate } from "react-router-dom";
 import { AnimatePresence, motion } from "motion/react";
 import { useAuth } from "./auth";
+import { fetchPaymentCapabilities, launchRazorpayBookingPayment } from "./razorpay";
 import {
   LayoutDashboard,
   CalendarDays,
@@ -248,6 +249,13 @@ export function CustomerDashboard({
       });
   };
 
+  const [razorpayEnabled, setRazorpayEnabled] = useState(false);
+  const [payingRef, setPayingRef] = useState<string | null>(null);
+
+  useEffect(() => {
+    fetchPaymentCapabilities().then((caps) => setRazorpayEnabled(caps.razorpayEnabled));
+  }, []);
+
   useEffect(() => {
     if (!user) {
       setBookings([]);
@@ -257,6 +265,27 @@ export function CustomerDashboard({
     loadMyBookings(controller.signal);
     return () => controller.abort();
   }, [user]);
+
+  async function handlePayBookingOnline(b: any) {
+    if (payingRef) return;
+    setPayingRef(b.booking_reference);
+    setBookingActionNotice(null);
+    try {
+      const res = await launchRazorpayBookingPayment({
+        bookingReference: b.booking_reference,
+        customerName: user?.fullName,
+        customerEmail: user?.email,
+        customerPhone: user?.phone,
+        vehicleName: b.vehicle_name,
+      });
+      setBookingActionNotice(res.message);
+      if (res.ok) {
+        loadMyBookings();
+      }
+    } finally {
+      setPayingRef(null);
+    }
+  }
 
   async function handleCancelOwnBooking(bookingReference: string) {
     if (cancellingRef) return;
@@ -749,9 +778,24 @@ export function CustomerDashboard({
                             <span className={`status-badge status-${b.status || "confirmed"}`}>
                               {b.status || "confirmed"}
                             </span>
+                            <div style={{ marginTop: "0.25rem", fontSize: "0.72rem" }} className="text-muted">
+                              {String(b.payment_status || "pending_offline").replace(/_/g, " ")}
+                            </div>
                           </td>
                           <td>
                             <div style={{ display: "flex", gap: "0.4rem", flexWrap: "wrap" }}>
+                              {razorpayEnabled &&
+                                ["enquiry", "pending", "confirmed"].includes(b.status) &&
+                                !["paid_online", "paid_cash", "paid_transfer", "refunded"].includes(b.payment_status) && (
+                                  <button
+                                    className="dash-action-btn"
+                                    disabled={payingRef === b.booking_reference}
+                                    onClick={() => handlePayBookingOnline(b)}
+                                    type="button"
+                                  >
+                                    {payingRef === b.booking_reference ? "Opening..." : "Pay Now"}
+                                  </button>
+                                )}
                               <a
                                 href={b.whatsapp_message || "https://wa.me/916390000439"}
                                 target="_blank"

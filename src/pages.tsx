@@ -21,6 +21,7 @@ import {
   isDoorstepLocation,
 } from "./components";
 import { useAuth } from "./auth";
+import { fetchPaymentCapabilities, launchRazorpayBookingPayment } from "./razorpay";
 import { EditorialCarousel } from "./EditorialCarousel";
 import { HeroServicesWidget } from "./HeroServicesWidget";
 import {
@@ -984,7 +985,14 @@ export function VehicleDetailsPage({ onOpenBooking: _onOpenBooking }: { onOpenBo
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [bookingSuccess, setBookingSuccess] = useState<any>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [razorpayEnabled, setRazorpayEnabled] = useState(false);
+  const [payingOnline, setPayingOnline] = useState(false);
+  const [paymentFeedback, setPaymentFeedback] = useState<{ tone: "success" | "error"; text: string } | null>(null);
   const [quoteRefreshKey, setQuoteRefreshKey] = useState(0);
+
+  useEffect(() => {
+    fetchPaymentCapabilities().then((caps) => setRazorpayEnabled(caps.razorpayEnabled));
+  }, []);
   const submittingRef = useRef(false);
   const idempotencyKeyRef = useRef(
     `dyd-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
@@ -1395,8 +1403,53 @@ export function VehicleDetailsPage({ onOpenBooking: _onOpenBooking }: { onOpenBo
                     </div>
                   </div>
                   <p className="text-muted">
-                    Your dates are now reserved. Share your booking reference on WhatsApp to coordinate handover:
+                    {bookingSuccess.booking?.payment_status === "paid_online"
+                      ? "Online payment verified and booking confirmed. You may also share your reference on WhatsApp:"
+                      : "Your dates are now reserved. Pay online now or share your booking reference on WhatsApp for offline handover payment:"}
                   </p>
+                  {paymentFeedback && (
+                    <p
+                      className={`doorstep-status doorstep-status--${paymentFeedback.tone}`}
+                      role={paymentFeedback.tone === "error" ? "alert" : "status"}
+                      style={{ marginBottom: "0.75rem" }}
+                    >
+                      {paymentFeedback.text}
+                    </p>
+                  )}
+                  {razorpayEnabled &&
+                    bookingSuccess.booking?.payment_status !== "paid_online" &&
+                    bookingSuccess.booking?.booking_reference && (
+                      <motion.button
+                        className="button button--navy button--full"
+                        disabled={payingOnline}
+                        onClick={async () => {
+                          setPayingOnline(true);
+                          setPaymentFeedback(null);
+                          const res = await launchRazorpayBookingPayment({
+                            bookingReference: bookingSuccess.booking.booking_reference,
+                            customerName: bookingSuccess.booking.customer_name || customerName,
+                            customerEmail: bookingSuccess.booking.customer_email || customerEmail,
+                            customerPhone: bookingSuccess.booking.customer_phone || customerPhone,
+                            vehicleName: bookingSuccess.booking.vehicle_name || vehicle.name,
+                          });
+                          setPayingOnline(false);
+                          if (res.ok) {
+                            setPaymentFeedback({ tone: "success", text: res.message });
+                            if (res.booking) {
+                              setBookingSuccess((prev: any) => (prev ? { ...prev, booking: res.booking } : prev));
+                            }
+                          } else {
+                            setPaymentFeedback({ tone: "error", text: res.message });
+                          }
+                        }}
+                        style={{ marginBottom: "0.65rem" }}
+                        type="button"
+                        whileHover={{ y: -1 }}
+                        whileTap={TACTILE_TAP}
+                      >
+                        {payingOnline ? "Opening Secure Razorpay Checkout…" : "Pay Online Now (UPI / Card / NetBanking)"}
+                      </motion.button>
+                    )}
                   <motion.a
                     href={bookingSuccess.whatsappUrl}
                     target="_blank"

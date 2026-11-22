@@ -149,6 +149,8 @@ export function AdminDashboard({ onOpenLogin }: { onOpenLogin?: () => void }) {
   const [editingTestimonial, setEditingTestimonial] = useState<Testimonial | null>(null);
   const [showTestimonialModal, setShowTestimonialModal] = useState(false);
   const [savingSettings, setSavingSettings] = useState(false);
+  const [integrationHealth, setIntegrationHealth] = useState<any>(null);
+  const [refundingBookingId, setRefundingBookingId] = useState<string | null>(null);
 
   const isAdmin = Boolean(user && user.role === "admin");
 
@@ -160,7 +162,7 @@ export function AdminDashboard({ onOpenLogin }: { onOpenLogin?: () => void }) {
     if (!isAdmin) return;
     setDataLoading(true);
     try {
-      const [statsRes, bookingsRes, vehiclesRes, customersRes, vendorsRes, configRes, testRes] =
+      const [statsRes, bookingsRes, vehiclesRes, customersRes, vendorsRes, configRes, testRes, intRes] =
         await Promise.all([
           fetch("/api/stats", { credentials: "include" }),
           fetch("/api/bookings", { credentials: "include" }),
@@ -169,7 +171,13 @@ export function AdminDashboard({ onOpenLogin }: { onOpenLogin?: () => void }) {
           fetch("/api/admin/vendors", { credentials: "include" }),
           fetch("/api/pricing/config", { credentials: "include" }),
           fetch("/api/testimonials", { credentials: "include" }),
+          fetch("/api/admin/integrations/status", { credentials: "include" }),
         ]);
+
+      if (intRes.ok) {
+        const d = await intRes.json();
+        if (d) setIntegrationHealth(d);
+      }
 
       if (statsRes.ok) {
         const d = await statsRes.json();
@@ -432,6 +440,32 @@ export function AdminDashboard({ onOpenLogin }: { onOpenLogin?: () => void }) {
       return;
     }
     showToast(`Recorded ₹${new Intl.NumberFormat("en-IN").format(amount)} payout for ${businessName}.`);
+    await loadAdminData();
+  }
+
+  async function handleRefundOnlineBooking(booking: any) {
+    if (refundingBookingId) return;
+    const reason = prompt(`Reason for initiating online Razorpay refund for ${booking.booking_reference}:`);
+    if (reason === null) return;
+    setRefundingBookingId(booking.id);
+    try {
+      const res = await fetch(`/api/admin/bookings/${encodeURIComponent(booking.id)}/refund`, {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reason: reason.trim() || "Admin-initiated refund" }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        showToast(data?.error || "Unable to initiate online refund.", "error");
+        return;
+      }
+      showToast(data?.message || "Refund initiated.");
+      if (data?.booking) setSelectedBooking(data.booking);
+      await loadAdminData();
+    } finally {
+      setRefundingBookingId(null);
+    }
   }
 
   async function handleVehicleApproval(slug: string, approval_status: "approved" | "rejected") {
@@ -850,8 +884,14 @@ export function AdminDashboard({ onOpenLogin }: { onOpenLogin?: () => void }) {
                               value={b.payment_status || "pending_offline"}
                             >
                               <option value="pending_offline">pending_offline</option>
+                              <option value="pending_online">pending_online</option>
                               <option value="paid_cash">paid_cash</option>
                               <option value="paid_transfer">paid_transfer</option>
+                              <option value="paid_online">paid_online</option>
+                              <option value="refund_pending">refund_pending</option>
+                              <option value="refunded">refunded</option>
+                              <option value="payment_failed">payment_failed</option>
+                              <option value="payment_expired">payment_expired</option>
                             </select>
                           </td>
                           <td>
@@ -1455,6 +1495,156 @@ export function AdminDashboard({ onOpenLogin }: { onOpenLogin?: () => void }) {
                 </button>
               </form>
             </div>
+
+            {/* PHASE 7: INTEGRATIONS HEALTH, RECENT PAYMENTS, PAYOUTS & NOTIFICATION LOGS */}
+            <div className="dash-card" style={{ marginTop: "1.25rem" }}>
+              <div className="dash-card-header">
+                <div>
+                  <h3>Integrations Health &amp; Configuration Status</h3>
+                  <p className="text-muted">Live server capability flags (secrets are never exposed to the browser).</p>
+                </div>
+              </div>
+              <div className="dash-stats-summary-box">
+                <div className="summary-col">
+                  <span>Razorpay Gateway</span>
+                  <strong>
+                    {integrationHealth?.integrations?.razorpay?.configured ? "Configured" : "Not Configured"}
+                    {" · "}
+                    {integrationHealth?.integrations?.razorpay?.webhookSecretConfigured ? "Webhook Ready" : "No Webhook Secret"}
+                  </strong>
+                </div>
+                <div className="summary-col">
+                  <span>Transactional Email (Resend)</span>
+                  <strong>
+                    {integrationHealth?.integrations?.email?.configured ? "Configured" : "Not Configured (Logging Skipped)"}
+                  </strong>
+                </div>
+                <div className="summary-col">
+                  <span>WhatsApp Notifications</span>
+                  <strong>
+                    {integrationHealth?.integrations?.whatsapp?.cloudApiConfigured ? "Cloud API Active" : "wa.me Fallback Active"}
+                  </strong>
+                </div>
+              </div>
+            </div>
+
+            <div className="dash-card" style={{ marginTop: "1.25rem" }}>
+              <div className="dash-card-header">
+                <div>
+                  <h3>Recent Online Payment Transactions ({integrationHealth?.recentPayments?.length || 0})</h3>
+                  <p className="text-muted">Verified Razorpay orders, captures, failures, and refund references.</p>
+                </div>
+              </div>
+              <div className="dash-table-wrap">
+                <table className="dash-table">
+                  <thead>
+                    <tr>
+                      <th>Booking Ref</th>
+                      <th>Order / Payment ID</th>
+                      <th>Amount</th>
+                      <th>Status</th>
+                      <th>Refund ID</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(integrationHealth?.recentPayments || []).map((tx: any) => (
+                      <tr key={tx.id}>
+                        <td><code>{tx.booking_reference}</code></td>
+                        <td>
+                          <small>
+                            {tx.provider_order_id || "—"}
+                            {tx.provider_payment_id ? ` / ${tx.provider_payment_id}` : ""}
+                          </small>
+                        </td>
+                        <td><strong>{formatInr((Number(tx.amount_paise) || 0) / 100)}</strong></td>
+                        <td><span className="badge-tag">{tx.status}</span></td>
+                        <td><code>{tx.provider_refund_id || "—"}</code></td>
+                      </tr>
+                    ))}
+                    {(integrationHealth?.recentPayments || []).length === 0 && (
+                      <tr><td colSpan={5} className="text-muted">No online payment transactions recorded yet.</td></tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div className="dash-card" style={{ marginTop: "1.25rem" }}>
+              <div className="dash-card-header">
+                <div>
+                  <h3>Recent Vendor Payouts &amp; UTR Ledger ({integrationHealth?.recentPayouts?.length || 0})</h3>
+                  <p className="text-muted">Manual admin-recorded settlements with bank UTR references.</p>
+                </div>
+              </div>
+              <div className="dash-table-wrap">
+                <table className="dash-table">
+                  <thead>
+                    <tr>
+                      <th>Vendor</th>
+                      <th>Amount</th>
+                      <th>Method</th>
+                      <th>UTR / Reference</th>
+                      <th>Status</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(integrationHealth?.recentPayouts || []).map((p: any) => (
+                      <tr key={p.id}>
+                        <td><strong>{p.vendor_name || "Partner"}</strong></td>
+                        <td><strong>{formatInr(p.amount)}</strong></td>
+                        <td>{p.payment_method}</td>
+                        <td><code>{p.transaction_reference || "—"}</code></td>
+                        <td><span className="badge-tag">{p.status}</span></td>
+                      </tr>
+                    ))}
+                    {(integrationHealth?.recentPayouts || []).length === 0 && (
+                      <tr><td colSpan={5} className="text-muted">No vendor payouts recorded yet.</td></tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div className="dash-card" style={{ marginTop: "1.25rem" }}>
+              <div className="dash-card-header">
+                <div>
+                  <h3>Recent Notification Logs ({integrationHealth?.recentNotifications?.length || 0})</h3>
+                  <p className="text-muted">Audit trail of email and WhatsApp delivery attempts.</p>
+                </div>
+              </div>
+              <div className="dash-table-wrap">
+                <table className="dash-table">
+                  <thead>
+                    <tr>
+                      <th>Channel</th>
+                      <th>Event</th>
+                      <th>Recipient</th>
+                      <th>Ref</th>
+                      <th>Status</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(integrationHealth?.recentNotifications || []).map((n: any) => (
+                      <tr key={n.id}>
+                        <td style={{ textTransform: "uppercase" }}>{n.channel}</td>
+                        <td><code>{n.event_type}</code></td>
+                        <td><small>{n.recipient}</small></td>
+                        <td><small>{n.reference_id || "—"}</small></td>
+                        <td>
+                          <span className="badge-tag">{n.status}</span>
+                          {n.error_message && (
+                            <div className="text-muted" style={{ fontSize: "0.72rem" }}>{n.error_message}</div>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                    {(integrationHealth?.recentNotifications || []).length === 0 && (
+                      <tr><td colSpan={5} className="text-muted">No notifications logged yet.</td></tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
           </motion.div>
         )}
       </AnimatePresence>
@@ -1528,6 +1718,18 @@ export function AdminDashboard({ onOpenLogin }: { onOpenLogin?: () => void }) {
                   </strong>
                 </div>
               </div>
+              {selectedBooking.payment_status === "paid_online" && (
+                <div style={{ marginTop: "1rem", display: "flex", justifyContent: "flex-end" }}>
+                  <button
+                    className="button button--outline button--sm"
+                    disabled={refundingBookingId === selectedBooking.id}
+                    onClick={() => handleRefundOnlineBooking(selectedBooking)}
+                    type="button"
+                  >
+                    {refundingBookingId === selectedBooking.id ? "Initiating Refund…" : "Initiate Online Refund (Razorpay)"}
+                  </button>
+                </div>
+              )}
             </motion.div>
           </motion.div>
         )}

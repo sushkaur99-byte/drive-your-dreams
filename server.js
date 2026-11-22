@@ -33,6 +33,27 @@ import {
   validatePasswordStrength,
   verifyPassword,
 } from "./server/auth.js";
+import {
+  createRazorpayOrder,
+  createRazorpayRefund,
+  getRazorpayConfig,
+  verifyCheckoutSignature,
+  verifyWebhookSignature,
+} from "./server/integrations/razorpay.js";
+import { getEmailConfig } from "./server/integrations/email.js";
+import { getWhatsAppConfig } from "./server/integrations/whatsapp.js";
+import {
+  notifyBookingCancelled,
+  notifyBookingCreated,
+  notifyOnlinePaymentCaptured,
+  notifyPasswordReset,
+  notifyRefundUpdate,
+  notifyVehicleApprovalDecision,
+  notifyVendorApplication,
+  notifyVendorPayoutSettled,
+  notifyVendorStatusDecision,
+  notifyWelcomeRegistration,
+} from "./server/integrations/notifications.js";
 
 dotenv.config();
 
@@ -50,6 +71,200 @@ app.use(
 );
 app.use(cors({ origin: true, credentials: true }));
 app.use(morgan("dev"));
+
+// Phase 7: Razorpay Webhook MUST receive exact raw body bytes BEFORE express.json() parses it.
+app.post(
+  "/api/webhooks/razorpay",
+  express.raw({ type: "application/json", limit: "2mb" }),
+  async (req, res) => {
+    try {
+      const signature = String(req.headers["x-razorpay-signature"] || "").trim();
+      const rawBody = req.body;
+      const isValidSig = verifyWebhookSignature({ rawBody, signature });
+
+      let parsed = null;
+      try {
+        parsed = JSON.parse(Buffer.isBuffer(rawBody) ? rawBody.toString("utf8") : String(rawBody || "{}"));
+      } catch {
+        return res.status(400).json({ error: "Invalid JSON webhook payload." });
+      }
+
+      const eventType = String(parsed?.event || "unknown").slice(0, 80);
+      const entity =
+        parsed?.payload?.payment?.entity ||
+        parsed?.payload?.refund?.entity ||
+        parsed?.payload?.order?.entity ||
+        {};
+      const headerEventId = String(req.headers["x-razorpay-event-id"] || "").trim();
+      const eventId = (headerEventId || `${eventType}:${entity.id || uuidv4()}`).slice(0, 140);
+
+      if (!isValidSig) {
+        if (pool) {
+          await pool
+            .query(
+              `INSERT INTO webhook_events (provider, event_id, event_type, signature_valid, processed, error_message)
+               VALUES ('razorpay', $1, $2, FALSE, FALSE, 'Invalid webhook signature')
+               ON CONFLICT (event_id) DO NOTHING`,
+              [`invalid:${uuidv4()}`, eventType]
+            )
+            .catch(() => {});
+        }
+        return res.status(400).json({ error: "Invalid Razorpay webhook signature." });
+      }
+
+      if (!pool) {
+        return res.status(503).json({ error: "Database connection required for webhook processing." });
+      }
+
+      // Idempotent deduplication via UNIQUE(event_id)
+      const ins = await pool.query(
+        `INSERT INTO webhook_events (provider, event_id, event_type, signature_valid, processed, payload)
+         VALUES ('razorpay', $1, $2, TRUE, FALSE, $3)
+         ON CONFLICT (event_id) DO NOTHING
+         RETURNING id`,
+        [eventId, eventType, JSON.stringify(parsed)]
+      );
+      if (ins.rows.length === 0) {
+        return res.status(200).json({ received: true, duplicate: true });
+      }
+      const webhookRowId = ins.rows[0].id;
+
+      try {
+        if (eventType === "payment.captured") {
+          const orderId = entity.order_id;
+          const paymentId = entity.id;
+          const method = entity.method || null;
+          const capturedPaise = Number(entity.amount || 0);
+
+          const client = await pool.connect();
+          let capturedBooking = null;
+          try {
+            await client.query("BEGIN");
+            const txRes = await client.query(
+              `SELECT * FROM payment_transactions WHERE provider_order_id = $1 FOR UPDATE`,
+              [orderId]
+            );
+            if (txRes.rows.length > 0) {
+              const tx = txRes.rows[0];
+              if (tx.status !== "captured" && tx.status !== "refunded") {
+                if (capturedPaise > 0 && capturedPaise !== Number(tx.amount_paise)) {
+                  throw new Error(`Captured amount mismatch: expected ${tx.amount_paise}, got ${capturedPaise}`);
+                }
+                await client.query(
+                  `UPDATE payment_transactions
+                   SET provider_payment_id = COALESCE(provider_payment_id, $2),
+                       status = 'captured',
+                       payment_method = COALESCE($3, payment_method),
+                       raw_payload = $4,
+                       updated_at = NOW()
+                   WHERE id = $1`,
+                  [tx.id, paymentId, method, JSON.stringify(entity)]
+                );
+                const bUpd = await client.query(
+                  `UPDATE bookings
+                   SET status = CASE WHEN status IN ('enquiry','pending') THEN 'confirmed' ELSE status END,
+                       payment_status = 'paid_online',
+                       payment_expires_at = NULL,
+                       updated_at = NOW()
+                   WHERE id = $1
+                   RETURNING *`,
+                  [tx.booking_id]
+                );
+                capturedBooking = bUpd.rows[0] || null;
+              }
+            }
+            await client.query("COMMIT");
+          } catch (txErr) {
+            await client.query("ROLLBACK").catch(() => {});
+            throw txErr;
+          } finally {
+            client.release();
+          }
+
+          if (capturedBooking) {
+            notifyOnlinePaymentCaptured(pool, {
+              booking: capturedBooking,
+              paymentId,
+              amountPaise: capturedPaise || Math.round(Number(capturedBooking.total_rental_payable) * 100),
+            }).catch(() => {});
+          }
+        } else if (eventType === "payment.failed") {
+          const orderId = entity.order_id;
+          const paymentId = entity.id;
+          const reason = entity.error_description || entity.error_reason || "Payment failed";
+          const txRes = await pool.query(
+            `UPDATE payment_transactions
+             SET provider_payment_id = COALESCE(provider_payment_id, $2),
+                 status = CASE WHEN status IN ('captured','refund_pending','refunded') THEN status ELSE 'failed' END,
+                 failure_reason = $3,
+                 raw_payload = $4,
+                 updated_at = NOW()
+             WHERE provider_order_id = $1
+             RETURNING booking_id, status`,
+            [orderId, paymentId, reason, JSON.stringify(entity)]
+          );
+          if (txRes.rows[0] && txRes.rows[0].status === "failed") {
+            await pool.query(
+              `UPDATE bookings
+               SET payment_status = CASE WHEN payment_status IN ('paid_online','paid_cash','paid_transfer','refunded') THEN payment_status ELSE 'payment_failed' END,
+                   updated_at = NOW()
+               WHERE id = $1`,
+              [txRes.rows[0].booking_id]
+            );
+          }
+        } else if (eventType === "refund.processed" || eventType === "refund.failed") {
+          const refundId = entity.id;
+          const paymentId = entity.payment_id;
+          const isProcessed = eventType === "refund.processed";
+          const nextTxStatus = isProcessed ? "refunded" : "refund_failed";
+          const txRes = await pool.query(
+            `UPDATE payment_transactions
+             SET provider_refund_id = COALESCE(provider_refund_id, $2),
+                 status = $3,
+                 raw_payload = $4,
+                 updated_at = NOW()
+             WHERE provider_payment_id = $1 OR provider_refund_id = $2
+             RETURNING booking_id, amount_paise, refund_amount_paise`,
+            [paymentId, refundId, nextTxStatus, JSON.stringify(entity)]
+          );
+          if (txRes.rows[0]) {
+            const bRes = await pool.query(
+              `UPDATE bookings
+               SET payment_status = $2, updated_at = NOW()
+               WHERE id = $1
+               RETURNING *`,
+              [txRes.rows[0].booking_id, isProcessed ? "refunded" : "paid_online"]
+            );
+            if (bRes.rows[0]) {
+              notifyRefundUpdate(pool, {
+                booking: bRes.rows[0],
+                status: isProcessed ? "refunded" : "refund_failed",
+                refundId,
+                amountPaise: txRes.rows[0].refund_amount_paise || txRes.rows[0].amount_paise,
+              }).catch(() => {});
+            }
+          }
+        }
+
+        await pool.query("UPDATE webhook_events SET processed = TRUE WHERE id = $1", [webhookRowId]);
+        return res.status(200).json({ received: true, processed: true });
+      } catch (procErr) {
+        await pool
+          .query("UPDATE webhook_events SET error_message = $2 WHERE id = $1", [
+            webhookRowId,
+            String(procErr.message || "Processing error").slice(0, 500),
+          ])
+          .catch(() => {});
+        console.error("[POST /api/webhooks/razorpay]", procErr.message);
+        return res.status(500).json({ error: "Webhook processing failed." });
+      }
+    } catch (err) {
+      console.error("[POST /api/webhooks/razorpay]", err.message);
+      res.status(500).json({ error: "Webhook handler error." });
+    }
+  }
+);
+
 app.use(express.json({ limit: "8mb" }));
 
 // 1. Serve the React + Vite production build from dist (never cache index.html so rebuilds appear immediately)
@@ -892,6 +1107,73 @@ function validateSafeUrlOrUpload(raw) {
   return null;
 }
 
+const PENDING_PAYMENT_HOLD_MINUTES = 20;
+
+/**
+ * Safely expires unpaid online-payment holds whose payment_expires_at has passed.
+ * Never touches offline bookings (payment_expires_at IS NULL) or paid bookings.
+ */
+async function releaseExpiredPendingPaymentBookings() {
+  if (!pool) return 0;
+  try {
+    const res = await pool.query(
+      `UPDATE bookings
+       SET status = 'cancelled',
+           payment_status = 'payment_expired',
+           updated_at = NOW()
+       WHERE status = 'pending'
+         AND payment_status = 'pending_online'
+         AND payment_expires_at IS NOT NULL
+         AND payment_expires_at <= NOW()
+       RETURNING id, booking_reference`
+    );
+    return res.rows.length;
+  } catch (err) {
+    console.warn("[releaseExpiredPendingPaymentBookings]", err.message);
+    return 0;
+  }
+}
+
+// Background safety sweep every 60 seconds (unref so clean process shutdown isn't blocked)
+const expirySweepTimer = setInterval(() => {
+  releaseExpiredPendingPaymentBookings().catch(() => {});
+}, 60 * 1000);
+if (typeof expirySweepTimer.unref === "function") expirySweepTimer.unref();
+
+/**
+ * Verifies that the caller is authorized to initiate or verify payment for a booking.
+ * - Authenticated user must match booking.customer_id or booking.customer_email (or be admin).
+ * - Guest booking (unregistered customer without password_hash) must provide matching customerEmail.
+ */
+async function verifyBookingPaymentOwnership(req, booking, suppliedEmail) {
+  const authUser = await resolveAuthenticatedUser(req).catch(() => null);
+  if (authUser) {
+    if (authUser.role === "admin") return { authorized: true, authUser };
+    const matchesId = booking.customer_id && String(booking.customer_id) === String(authUser.id);
+    const matchesEmail =
+      booking.customer_email && String(booking.customer_email).toLowerCase() === String(authUser.email).toLowerCase();
+    if (matchesId || matchesEmail) return { authorized: true, authUser };
+    return { authorized: false, status: 403, error: "You are not authorized to access payment for this booking." };
+  }
+
+  // Unauthenticated caller: only allowed for guest bookings (no registered password_hash) with exact matching email
+  const cleanSupplied = String(suppliedEmail || "").trim().toLowerCase();
+  if (!cleanSupplied || cleanSupplied !== String(booking.customer_email || "").trim().toLowerCase()) {
+    return { authorized: false, status: 401, error: "Authentication or matching booking email is required." };
+  }
+  if (pool && booking.customer_id) {
+    const cRes = await pool.query("SELECT password_hash FROM customers WHERE id = $1 LIMIT 1", [booking.customer_id]);
+    if (cRes.rows[0]?.password_hash) {
+      return {
+        authorized: false,
+        status: 401,
+        error: "This booking belongs to a registered account. Please sign in to complete payment.",
+      };
+    }
+  }
+  return { authorized: true, authUser: null };
+}
+
 // POST /api/auth/register
 app.post("/api/auth/register", async (req, res) => {
   try {
@@ -980,6 +1262,12 @@ app.post("/api/auth/register", async (req, res) => {
 
     const { rawToken } = await createAuthSession(savedUser.id, false);
     setSessionCookie(res, rawToken, false);
+
+    notifyWelcomeRegistration(pool, {
+      email: savedUser.email,
+      name: savedUser.full_name,
+      customerId: savedUser.id,
+    }).catch(() => {});
 
     res.status(201).json({
       success: true,
@@ -1106,6 +1394,12 @@ app.post("/api/auth/forgot-password", async (req, res) => {
         devResetCode = code;
         console.log(`[DYD Auth] Password reset code for ${cleanEmail}: ${code} (expires in 15m)`);
       }
+
+      notifyPasswordReset(pool, {
+        email: cleanEmail,
+        name: customer.full_name,
+        code,
+      }).catch(() => {});
     }
 
     res.json({
@@ -1329,11 +1623,14 @@ app.post("/api/auth/my-bookings/:reference/cancel", async (req, res) => {
         return res.status(400).json({ error: `Bookings with status "${current.status}" cannot be cancelled online.` });
       }
       const updated = await pool.query(
-        `UPDATE bookings SET status = 'cancelled', updated_at = NOW()
+        `UPDATE bookings SET status = 'cancelled', payment_expires_at = NULL, updated_at = NOW()
          WHERE id = $1
-         RETURNING id, booking_reference, status, updated_at`,
+         RETURNING *`,
         [current.id]
       );
+      if (updated.rows[0]) {
+        notifyBookingCancelled(pool, { booking: updated.rows[0], reason: "Cancelled by customer" }).catch(() => {});
+      }
       return res.json({
         success: true,
         booking: updated.rows[0],
@@ -1518,6 +1815,7 @@ app.post("/api/pricing/quote", async (req, res) => {
 // GET /api/vehicles (Supports date-range availability search)
 app.get("/api/vehicles", async (req, res) => {
   try {
+    await releaseExpiredPendingPaymentBookings();
     const { featured, category, body_type, from, to, pickupTime, returnTime, onlyAvailable } = req.query;
     const { vehicles: allVehicles } = await getAllVehiclesFromStore();
 
@@ -1596,6 +1894,7 @@ app.get("/api/vehicles", async (req, res) => {
 // GET /api/vehicles/:slug/availability
 app.get("/api/vehicles/:slug/availability", async (req, res) => {
   try {
+    await releaseExpiredPendingPaymentBookings();
     const { slug } = req.params;
     const { from, to, pickupTime = "10:00 AM", returnTime = "10:00 AM" } = req.query;
 
@@ -1881,7 +2180,18 @@ app.patch("/api/admin/vehicles/:slug/approval", requireAdmin, async (req, res) =
       if (result.rows.length === 0) {
         return res.status(404).json({ error: "Vehicle not found." });
       }
-      return res.json({ success: true, vehicle: result.rows[0] });
+      const updatedCar = result.rows[0];
+      if (updatedCar.vendor_id) {
+        pool
+          .query("SELECT * FROM vendors WHERE id = $1 LIMIT 1", [updatedCar.vendor_id])
+          .then((vnRes) => {
+            if (vnRes.rows[0]) {
+              return notifyVehicleApprovalDecision(pool, { vendor: vnRes.rows[0], vehicle: updatedCar });
+            }
+          })
+          .catch(() => {});
+      }
+      return res.json({ success: true, vehicle: updatedCar });
     }
 
     const v = fallbackVehicles.find((item) => item.slug === slug);
@@ -1946,7 +2256,10 @@ app.post("/api/bookings", async (req, res) => {
       returnDate,
       pickupTime = "10:00 AM",
       returnTime = "10:00 AM",
+      paymentMode = "offline",
     } = req.body || {};
+    const isOnlinePaymentIntent = String(paymentMode || "offline").trim().toLowerCase() === "online";
+    await releaseExpiredPendingPaymentBookings();
 
     // 1. Validate customer details
     const customerCheck = validateCustomerDetails({ customerName, customerEmail, customerPhone });
@@ -2088,6 +2401,12 @@ app.post("/api/bookings", async (req, res) => {
         };
         const whatsappUrl = buildWhatsAppUrl({ booking: provisionalBooking, pricing });
 
+        const initialBookingStatus = isOnlinePaymentIntent ? "pending" : "confirmed";
+        const initialPaymentStatus = isOnlinePaymentIntent ? "pending_online" : "pending_offline";
+        const paymentExpiresAt = isOnlinePaymentIntent
+          ? new Date(Date.now() + PENDING_PAYMENT_HOLD_MINUTES * 60 * 1000).toISOString()
+          : null;
+
         const insertResult = await client.query(
           `INSERT INTO bookings (
             booking_reference, customer_id, vehicle_id, vehicle_slug,
@@ -2099,9 +2418,9 @@ app.post("/api/bookings", async (req, res) => {
             rental_days, included_km, estimated_rental, extra_km_rate,
             base_rental, additional_charges, tax_rate_percent, tax_amount, total_rental_payable,
             security_deposit_amount, security_deposit_note, pricing_breakdown,
-            whatsapp_message, status, payment_status
+            whatsapp_message, status, payment_status, payment_expires_at
           ) VALUES (
-            $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,'confirmed','pending_offline'
+            $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38
           ) RETURNING *`,
           [
             bookingReference,
@@ -2139,24 +2458,32 @@ app.post("/api/bookings", async (req, res) => {
             pricing.refundableSecurityDeposit.note,
             JSON.stringify(pricing),
             whatsappUrl,
+            initialBookingStatus,
+            initialPaymentStatus,
+            paymentExpiresAt,
           ]
         );
 
         await client.query("COMMIT");
 
+        const savedBooking = insertResult.rows[0];
+        notifyBookingCreated(pool, { booking: savedBooking }).catch(() => {});
+
         if (idempotencyKey) {
           recentIdempotencyKeys.set(idempotencyKey, {
             createdAt: Date.now(),
-            bookingReference: insertResult.rows[0]?.booking_reference || bookingReference,
+            bookingReference: savedBooking?.booking_reference || bookingReference,
           });
         }
 
         return res.status(201).json({
           success: true,
-          booking: insertResult.rows[0],
+          booking: savedBooking,
           pricing,
           whatsappUrl,
-          message: "Booking confirmed and saved. You may also share your reference on WhatsApp for handover coordination.",
+          message: isOnlinePaymentIntent
+            ? "Reservation held for 20 minutes. Please complete online payment to confirm."
+            : "Booking confirmed and saved. You may also share your reference on WhatsApp for handover coordination.",
         });
       } catch (err) {
         await client.query("ROLLBACK").catch(() => {});
@@ -2389,7 +2716,17 @@ app.patch("/api/bookings/:id/status", requireAdmin, async (req, res) => {
     const { id } = req.params;
     const { status, payment_status } = req.body || {};
     const allowedStatuses = ["enquiry", "pending", "confirmed", "active", "completed", "cancelled"];
-    const allowedPayments = ["pending_offline", "paid_cash", "paid_transfer"];
+    const allowedPayments = [
+      "pending_offline",
+      "pending_online",
+      "paid_cash",
+      "paid_transfer",
+      "paid_online",
+      "refund_pending",
+      "refunded",
+      "payment_failed",
+      "payment_expired",
+    ];
 
     if (status !== undefined && !allowedStatuses.includes(status)) {
       return res.status(400).json({ error: `Invalid status. Allowed: ${allowedStatuses.join(", ")}` });
@@ -2427,11 +2764,15 @@ app.patch("/api/bookings/:id/status", requireAdmin, async (req, res) => {
           `UPDATE bookings
            SET status = COALESCE($2, status),
                payment_status = COALESCE($3, payment_status),
+               payment_expires_at = CASE WHEN $2 = 'cancelled' OR $3 IN ('paid_online','paid_cash','paid_transfer') THEN NULL ELSE payment_expires_at END,
                updated_at = NOW()
            WHERE id = $1
-           RETURNING id, booking_reference, status, payment_status, updated_at`,
+           RETURNING *`,
           [current.id, status ?? null, payment_status ?? null]
         );
+        if (status === "cancelled" && result.rows[0]) {
+          notifyBookingCancelled(pool, { booking: result.rows[0] }).catch(() => {});
+        }
         return res.json({ success: true, booking: result.rows[0] });
       } catch (err) {
         if (err.code === "23P01") {
@@ -2697,6 +3038,7 @@ app.patch("/api/admin/vendors/:id/status", requireAdmin, async (req, res) => {
         }
 
         await client.query("COMMIT");
+        notifyVendorStatusDecision(pool, { vendor }).catch(() => {});
         return res.json({ success: true, vendor });
       } catch (err) {
         await client.query("ROLLBACK").catch(() => {});
@@ -2771,7 +3113,7 @@ app.post("/api/admin/vendors/:id/payouts", requireAdmin, async (req, res) => {
     const periodStart = req.body?.period_start || null;
     const periodEnd = req.body?.period_end || null;
 
-    const vn = await pool.query("SELECT id FROM vendors WHERE id::text = $1 LIMIT 1", [req.params.id]);
+    const vn = await pool.query("SELECT * FROM vendors WHERE id::text = $1 LIMIT 1", [req.params.id]);
     if (vn.rows.length === 0) {
       return res.status(404).json({ error: "Vendor not found." });
     }
@@ -2785,6 +3127,7 @@ app.post("/api/admin/vendors/:id/payouts", requireAdmin, async (req, res) => {
        RETURNING *`,
       [vn.rows[0].id, amount, status, method, ref, periodStart, periodEnd, notes, req.adminUser.id, paidAt]
     );
+    notifyVendorPayoutSettled(pool, { vendor: vn.rows[0], payout: result.rows[0] }).catch(() => {});
     res.status(201).json({ success: true, payout: result.rows[0] });
   } catch (err) {
     console.error("[POST /api/admin/vendors/:id/payouts]", err.message);
@@ -2845,9 +3188,11 @@ app.post("/api/vendor/apply", requireAuth, async (req, res) => {
       [req.authUser.id, businessName, ownerName, req.authUser.email.toLowerCase(), phone, city, state, operatingHub]
     );
 
+    const savedVendor = result.rows[0];
+    notifyVendorApplication(pool, { vendor: savedVendor }).catch(() => {});
     res.status(201).json({
       success: true,
-      vendor: result.rows[0],
+      vendor: savedVendor,
       message: "Partner application submitted for Drive Your Dreams admin review.",
     });
   } catch (err) {
@@ -3718,6 +4063,398 @@ app.delete("/api/testimonials/:id", requireAdmin, async (req, res) => {
     fallbackTestimonials.splice(idx, 1);
   }
   res.json({ success: true });
+});
+
+// ============================================================================
+// PHASE 7 — RAZORPAY ONLINE PAYMENTS, REFUNDS & INTEGRATION HEALTH
+// ============================================================================
+
+// GET /api/payments/config (Safe public capabilities — never exposes secrets)
+app.get("/api/payments/config", (req, res) => {
+  const rzp = getRazorpayConfig();
+  res.json({
+    razorpayEnabled: rzp.enabled,
+    keyId: rzp.enabled ? rzp.keyId : null,
+    currency: "INR",
+  });
+});
+
+// POST /api/payments/razorpay/create-order
+// Authoritatively derives amount in paise from PostgreSQL bookings.total_rental_payable.
+// Never trusts any client-supplied amount.
+app.post("/api/payments/razorpay/create-order", async (req, res) => {
+  try {
+    await releaseExpiredPendingPaymentBookings();
+    const rzp = getRazorpayConfig();
+    if (!rzp.enabled) {
+      return res.status(503).json({
+        error: "Online payment gateway is not configured yet. Please reserve offline or pay via concierge.",
+        code: "GATEWAY_NOT_CONFIGURED",
+      });
+    }
+    if (!pool) {
+      return res.status(503).json({ error: "Database connection required for online payments." });
+    }
+
+    const ref = String(req.body?.bookingReference || req.body?.bookingId || "").trim();
+    const suppliedEmail = req.body?.customerEmail;
+    if (!ref) {
+      return res.status(400).json({ error: "bookingReference is required." });
+    }
+
+    const bRes = await pool.query(
+      `SELECT * FROM bookings WHERE UPPER(booking_reference) = UPPER($1) OR id::text = $1 LIMIT 1`,
+      [ref]
+    );
+    if (bRes.rows.length === 0) {
+      return res.status(404).json({ error: "Booking not found." });
+    }
+    const booking = bRes.rows[0];
+
+    const ownership = await verifyBookingPaymentOwnership(req, booking, suppliedEmail);
+    if (!ownership.authorized) {
+      return res.status(ownership.status || 403).json({ error: ownership.error });
+    }
+
+    if (booking.status === "cancelled" || booking.status === "completed") {
+      return res.status(400).json({ error: `Cannot pay for a booking with status "${booking.status}".` });
+    }
+    if (["paid_online", "paid_cash", "paid_transfer", "refunded"].includes(booking.payment_status)) {
+      return res.status(409).json({ error: "This booking has already been paid.", code: "ALREADY_PAID" });
+    }
+
+    const amountPaise = Math.round(Number(booking.total_rental_payable ?? booking.estimated_rental) * 100);
+    if (!Number.isFinite(amountPaise) || amountPaise < 100) {
+      return res.status(400).json({ error: "Booking amount is invalid for online payment." });
+    }
+
+    // Reuse an existing open Razorpay order for the same booking & amount to prevent duplicates
+    const openTx = await pool.query(
+      `SELECT * FROM payment_transactions
+       WHERE booking_id = $1 AND provider = 'razorpay' AND status = 'created' AND amount_paise = $2
+       ORDER BY created_at DESC LIMIT 1`,
+      [booking.id, amountPaise]
+    );
+    if (openTx.rows.length > 0) {
+      return res.json({
+        success: true,
+        reused: true,
+        keyId: rzp.keyId,
+        orderId: openTx.rows[0].provider_order_id,
+        amountPaise: openTx.rows[0].amount_paise,
+        currency: openTx.rows[0].currency,
+        bookingReference: booking.booking_reference,
+      });
+    }
+
+    const order = await createRazorpayOrder({
+      amountPaise,
+      receipt: booking.booking_reference,
+      notes: {
+        booking_reference: booking.booking_reference,
+        vehicle_slug: booking.vehicle_slug || "",
+      },
+    });
+
+    await pool.query(
+      `INSERT INTO payment_transactions (
+         booking_id, booking_reference, provider, provider_order_id, amount_paise, currency, status, raw_payload
+       ) VALUES ($1, $2, 'razorpay', $3, $4, 'INR', 'created', $5)`,
+      [booking.id, booking.booking_reference, order.id, amountPaise, JSON.stringify(order)]
+    );
+
+    const nextExpiry = new Date(Date.now() + PENDING_PAYMENT_HOLD_MINUTES * 60 * 1000).toISOString();
+    await pool.query(
+      `UPDATE bookings
+       SET payment_status = CASE WHEN payment_status IN ('paid_online','paid_cash','paid_transfer') THEN payment_status ELSE 'pending_online' END,
+           payment_expires_at = CASE WHEN status = 'pending' THEN $2 ELSE payment_expires_at END,
+           updated_at = NOW()
+       WHERE id = $1`,
+      [booking.id, nextExpiry]
+    );
+
+    res.status(201).json({
+      success: true,
+      keyId: rzp.keyId,
+      orderId: order.id,
+      amountPaise,
+      currency: "INR",
+      bookingReference: booking.booking_reference,
+    });
+  } catch (err) {
+    console.error("[POST /api/payments/razorpay/create-order]", err.message);
+    res.status(503).json({ error: err.message || "Unable to create Razorpay order right now." });
+  }
+});
+
+// POST /api/payments/razorpay/verify
+// Verifies Checkout HMAC-SHA256 signature and atomically marks booking paid_online + confirmed.
+app.post("/api/payments/razorpay/verify", async (req, res) => {
+  try {
+    if (!pool) {
+      return res.status(503).json({ error: "Database connection required for payment verification." });
+    }
+    const {
+      bookingReference,
+      customerEmail,
+      razorpay_order_id: orderId,
+      razorpay_payment_id: paymentId,
+      razorpay_signature: signature,
+    } = req.body || {};
+
+    if (!bookingReference || !orderId || !paymentId || !signature) {
+      return res.status(400).json({ error: "bookingReference, razorpay_order_id, razorpay_payment_id, and razorpay_signature are required." });
+    }
+
+    const bRes = await pool.query(
+      `SELECT * FROM bookings WHERE UPPER(booking_reference) = UPPER($1) LIMIT 1`,
+      [String(bookingReference).trim()]
+    );
+    if (bRes.rows.length === 0) {
+      return res.status(404).json({ error: "Booking not found." });
+    }
+    const booking = bRes.rows[0];
+
+    const ownership = await verifyBookingPaymentOwnership(req, booking, customerEmail);
+    if (!ownership.authorized) {
+      return res.status(ownership.status || 403).json({ error: ownership.error });
+    }
+
+    // Constant-time HMAC-SHA256 verification
+    const sigOk = verifyCheckoutSignature({ orderId, paymentId, signature });
+    if (!sigOk) {
+      return res.status(400).json({ error: "Invalid payment signature. Payment verification failed.", code: "INVALID_SIGNATURE" });
+    }
+
+    const client = await pool.connect();
+    let updatedBooking = null;
+    let amountPaise = 0;
+    let alreadyCaptured = false;
+    try {
+      await client.query("BEGIN");
+      const txRes = await client.query(
+        `SELECT * FROM payment_transactions WHERE provider_order_id = $1 AND booking_id = $2 FOR UPDATE`,
+        [orderId, booking.id]
+      );
+      if (txRes.rows.length === 0) {
+        await client.query("ROLLBACK");
+        return res.status(404).json({ error: "Payment order does not match this booking." });
+      }
+      const tx = txRes.rows[0];
+      amountPaise = Number(tx.amount_paise);
+
+      if (tx.status === "captured") {
+        alreadyCaptured = true;
+        await client.query("COMMIT");
+        return res.json({ success: true, alreadyCaptured: true, booking });
+      }
+
+      await client.query(
+        `UPDATE payment_transactions
+         SET provider_payment_id = $2,
+             status = 'captured',
+             updated_at = NOW()
+         WHERE id = $1`,
+        [tx.id, paymentId]
+      );
+
+      const bUpd = await client.query(
+        `UPDATE bookings
+         SET status = CASE WHEN status IN ('enquiry','pending') THEN 'confirmed' ELSE status END,
+             payment_status = 'paid_online',
+             payment_expires_at = NULL,
+             updated_at = NOW()
+         WHERE id = $1
+         RETURNING *`,
+        [booking.id]
+      );
+      updatedBooking = bUpd.rows[0];
+      await client.query("COMMIT");
+    } catch (txErr) {
+      await client.query("ROLLBACK").catch(() => {});
+      if (txErr.code === "23505") {
+        return res.status(409).json({ error: "This payment ID has already been recorded." });
+      }
+      throw txErr;
+    } finally {
+      client.release();
+    }
+
+    if (!alreadyCaptured && updatedBooking) {
+      notifyOnlinePaymentCaptured(pool, { booking: updatedBooking, paymentId, amountPaise }).catch(() => {});
+    }
+
+    res.json({
+      success: true,
+      booking: updatedBooking,
+      message: "Online payment verified and booking confirmed.",
+    });
+  } catch (err) {
+    console.error("[POST /api/payments/razorpay/verify]", err.message);
+    res.status(503).json({ error: "Unable to verify payment right now." });
+  }
+});
+
+// POST /api/admin/bookings/:id/refund (Admin-only Razorpay refund initiation with duplicate & state guards)
+app.post("/api/admin/bookings/:id/refund", requireAdmin, async (req, res) => {
+  try {
+    if (!pool) return res.status(503).json({ error: "Database connection required." });
+    const bookingIdOrRef = req.params.id;
+    const reason = String(req.body?.reason || "Admin-initiated refund").trim().slice(0, 300);
+
+    const bRes = await pool.query(
+      `SELECT * FROM bookings WHERE id::text = $1 OR UPPER(booking_reference) = UPPER($1) LIMIT 1`,
+      [bookingIdOrRef]
+    );
+    if (bRes.rows.length === 0) {
+      return res.status(404).json({ error: "Booking not found." });
+    }
+    const booking = bRes.rows[0];
+
+    const txRes = await pool.query(
+      `SELECT * FROM payment_transactions
+       WHERE booking_id = $1 AND provider = 'razorpay'
+       ORDER BY created_at DESC LIMIT 1`,
+      [booking.id]
+    );
+    if (txRes.rows.length === 0) {
+      return res.status(400).json({ error: "No online Razorpay payment transaction exists for this booking." });
+    }
+    const tx = txRes.rows[0];
+
+    if (tx.status === "refund_pending" || tx.status === "refunded") {
+      return res.status(409).json({ error: `Refund is already in "${tx.status}" state.`, code: "DUPLICATE_REFUND" });
+    }
+    if (tx.status !== "captured" || !tx.provider_payment_id) {
+      return res.status(400).json({ error: `Cannot refund a transaction in "${tx.status}" state.` });
+    }
+
+    const rzp = getRazorpayConfig();
+    if (!rzp.enabled) {
+      return res.status(503).json({
+        error: "Razorpay credentials are not configured on the server. Refund cannot be sent to gateway.",
+        code: "GATEWAY_NOT_CONFIGURED",
+      });
+    }
+
+    const refundAmountPaise =
+      req.body?.amountPaise !== undefined ? Math.round(Number(req.body.amountPaise)) : Number(tx.amount_paise);
+    if (!Number.isFinite(refundAmountPaise) || refundAmountPaise < 100 || refundAmountPaise > Number(tx.amount_paise)) {
+      return res.status(400).json({ error: "Refund amount must be between ₹1 and the captured payment amount." });
+    }
+
+    const refundResp = await createRazorpayRefund({
+      paymentId: tx.provider_payment_id,
+      amountPaise: refundAmountPaise,
+      notes: { booking_reference: booking.booking_reference, reason },
+    });
+
+    // Track refund initiation separately from gateway-verified completion
+    const gatewayConfirmed = refundResp.status === "processed";
+    const nextTxStatus = gatewayConfirmed ? "refunded" : "refund_pending";
+    const nextBookingPaymentStatus = gatewayConfirmed ? "refunded" : "refund_pending";
+
+    await pool.query(
+      `UPDATE payment_transactions
+       SET provider_refund_id = $2,
+           refund_amount_paise = $3,
+           status = $4,
+           raw_payload = $5,
+           updated_at = NOW()
+       WHERE id = $1`,
+      [tx.id, refundResp.id, refundAmountPaise, nextTxStatus, JSON.stringify(refundResp)]
+    );
+
+    const bUpd = await pool.query(
+      `UPDATE bookings
+       SET payment_status = $2, updated_at = NOW()
+       WHERE id = $1
+       RETURNING *`,
+      [booking.id, nextBookingPaymentStatus]
+    );
+
+    notifyRefundUpdate(pool, {
+      booking: bUpd.rows[0] || booking,
+      status: nextTxStatus,
+      refundId: refundResp.id,
+      amountPaise: refundAmountPaise,
+    }).catch(() => {});
+
+    res.json({
+      success: true,
+      refundId: refundResp.id,
+      status: nextTxStatus,
+      booking: bUpd.rows[0],
+      message: gatewayConfirmed
+        ? "Refund confirmed by Razorpay."
+        : "Refund initiated with Razorpay. Status will move to 'refunded' upon webhook confirmation.",
+    });
+  } catch (err) {
+    console.error("[POST /api/admin/bookings/:id/refund]", err.message);
+    res.status(503).json({ error: err.message || "Unable to initiate refund." });
+  }
+});
+
+// GET /api/admin/integrations/status (Admin-only integration health + recent payment & notification logs — zero secrets)
+app.get("/api/admin/integrations/status", requireAdmin, async (req, res) => {
+  try {
+    const rzp = getRazorpayConfig();
+    const email = getEmailConfig();
+    const wa = getWhatsAppConfig();
+
+    let recentPayments = [];
+    let recentNotifications = [];
+    let recentPayouts = [];
+
+    if (pool) {
+      const [payRes, notifRes, payoutRes] = await Promise.all([
+        pool.query(
+          `SELECT id, booking_reference, provider, provider_order_id, provider_payment_id, provider_refund_id,
+                  amount_paise, refund_amount_paise, status, payment_method, failure_reason, created_at, updated_at
+           FROM payment_transactions ORDER BY created_at DESC LIMIT 20`
+        ),
+        pool.query(
+          `SELECT id, channel, event_type, recipient, reference_id, status, provider_message_id, error_message, created_at
+           FROM notification_logs ORDER BY created_at DESC LIMIT 25`
+        ),
+        pool.query(
+          `SELECT p.id, p.amount, p.status, p.payment_method, p.transaction_reference, p.paid_at, p.created_at,
+                  v.business_name AS vendor_name
+           FROM vendor_payouts p
+           LEFT JOIN vendors v ON v.id = p.vendor_id
+           ORDER BY p.created_at DESC LIMIT 15`
+        ),
+      ]);
+      recentPayments = payRes.rows;
+      recentNotifications = notifRes.rows;
+      recentPayouts = payoutRes.rows;
+    }
+
+    res.json({
+      integrations: {
+        razorpay: {
+          configured: rzp.enabled,
+          webhookSecretConfigured: rzp.hasWebhookSecret,
+        },
+        email: {
+          provider: email.provider,
+          configured: email.enabled,
+          adminAlertEmailConfigured: Boolean(email.adminNotificationEmail),
+        },
+        whatsapp: {
+          cloudApiConfigured: wa.cloudApiEnabled,
+          bookingTemplateConfigured: wa.hasBookingTemplate,
+          waMeFallbackActive: true,
+        },
+      },
+      recentPayments,
+      recentNotifications,
+      recentPayouts,
+    });
+  } catch (err) {
+    console.error("[GET /api/admin/integrations/status]", err.message);
+    res.status(503).json({ error: "Unable to load integration status." });
+  }
 });
 
 // API 404 handler
