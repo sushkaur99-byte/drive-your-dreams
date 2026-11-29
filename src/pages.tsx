@@ -1782,24 +1782,35 @@ export function OffersPage({ onOpenBooking: _onOpenBooking }: { onOpenBooking?: 
                   variants={scaleRevealVariant(0.96, 0.52)}
                   whileHover={{ y: -6, transition: { duration: 0.24, ease: LUXURY_EASE } }}
                 >
+                  {offer.image && (
+                    <div
+                      style={{
+                        borderRadius: "10px",
+                        overflow: "hidden",
+                        marginBottom: "1rem",
+                        aspectRatio: "16 / 9",
+                        background: "rgba(15, 23, 42, 0.06)",
+                      }}
+                    >
+                      <img
+                        alt={offer.title}
+                        loading="lazy"
+                        src={offer.image}
+                        style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }}
+                      />
+                    </div>
+                  )}
                   <div className="offer-showcase-badge">{offer.badge}</div>
                   <div className="offer-showcase-header">
                     <span className="offer-discount">{offer.discount}</span>
-                    <motion.span
-                      className="offer-code-pill"
-                      transition={{ duration: 0.2 }}
-                      whileHover={{ scale: 1.05 }}
-                    >
-                      {offer.code}
-                    </motion.span>
                   </div>
                   <h3>{offer.title}</h3>
                   <p>{offer.description}</p>
                   <div className="offer-showcase-footer">
                     <span className="offer-validity-text">{offer.validity}</span>
                     <motion.div whileHover={{ scale: 1.02 }} whileTap={TACTILE_TAP}>
-                      <Link to="/fleet" className="button button--navy button--sm">
-                        Apply &amp; Book Fleet <ArrowRight size={14} />
+                      <Link to={offer.ctaTo || "/fleet"} className="button button--navy button--sm">
+                        {offer.ctaLabel || "Explore Fleet"} <ArrowRight size={14} />
                       </Link>
                     </motion.div>
                   </div>

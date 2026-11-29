@@ -603,10 +603,70 @@ export type Offer = {
   minDays: number;
   badge: string;
   category?: string;
+  image?: string;
+  ctaLabel?: string;
+  ctaTo?: string;
 };
 
-// Promotional offers are intentionally empty until backed by real server-side validation.
-export const offers: Offer[] = [];
+// Curated concierge-backed service packages (no unbacked coupon codes or fabricated discounts).
+export const offers: Offer[] = [
+  {
+    code: "wedding-fleet",
+    title: "Wedding Fleet Package",
+    discount: "Bespoke Fleet",
+    description:
+      "Coordinated luxury sedans and SUVs for bridal arrivals, baraat processions, and family guest transfers in Lucknow. Share your event dates and vehicle preferences with our concierge desk for tailored scheduling.",
+    validity: "Custom quote via Lucknow concierge",
+    minDays: 1,
+    badge: "Wedding & Events",
+    category: "Luxury",
+    image: "/images/services/wedding-cars-tile.jpg",
+    ctaLabel: "Enquire with Concierge",
+    ctaTo: "/contact",
+  },
+  {
+    code: "outstation-travel",
+    title: "Outstation Travel Package",
+    discount: "Multi-Day Travel",
+    description:
+      "Comfortable SUVs and sedans prepared for intercity family journeys and highway itineraries across Uttar Pradesh and North India, with transparent daily fleet pricing.",
+    validity: "Standard fleet terms apply",
+    minDays: 2,
+    badge: "Intercity",
+    category: "SUV & Family",
+    image: "/images/services/outstation-trips-tile.jpg",
+    ctaLabel: "Explore Fleet",
+    ctaTo: "/fleet",
+  },
+  {
+    code: "corporate-monthly",
+    title: "Corporate Monthly Package",
+    discount: "Executive Accounts",
+    description:
+      "Dedicated vehicle arrangements for visiting executives, business delegations, and recurring corporate travel in Lucknow. Reach out to our team to discuss schedule and billing requirements.",
+    validity: "Tailored corporate scheduling",
+    minDays: 7,
+    badge: "Corporate",
+    category: "Luxury",
+    image: "/images/services/corporate-rentals-tile.jpg",
+    ctaLabel: "Contact Concierge",
+    ctaTo: "/contact",
+  },
+  {
+    code: "airport-transfer",
+    title: "Airport Transfer Package",
+    discount: "Scheduled Transfers",
+    description:
+      "Planned pickups and drop-offs for Chaudhary Charan Singh International Airport (LKO) and city destinations across Lucknow, coordinated directly with our booking desk.",
+    validity: "Lucknow Airport (LKO) & city routes",
+    minDays: 1,
+    badge: "Airport Concierge",
+    category: "SUV & Family",
+    image: "/images/services/airport-transfers-tile.jpg",
+    ctaLabel: "Browse Vehicles",
+    ctaTo: "/fleet",
+  },
+];
 
 
 export type Testimonial = {
