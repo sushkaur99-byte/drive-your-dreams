@@ -603,7 +603,6 @@ export type Offer = {
   minDays: number;
   badge: string;
   category?: string;
-  image?: string;
   ctaLabel?: string;
   ctaTo?: string;
 };
@@ -620,7 +619,6 @@ export const offers: Offer[] = [
     minDays: 1,
     badge: "Wedding & Events",
     category: "Luxury",
-    image: "/images/services/wedding-cars-tile.jpg",
     ctaLabel: "Enquire with Concierge",
     ctaTo: "/contact",
   },
@@ -634,7 +632,6 @@ export const offers: Offer[] = [
     minDays: 2,
     badge: "Intercity",
     category: "SUV & Family",
-    image: "/images/services/outstation-trips-tile.jpg",
     ctaLabel: "Explore Fleet",
     ctaTo: "/fleet",
   },
@@ -648,7 +645,6 @@ export const offers: Offer[] = [
     minDays: 7,
     badge: "Corporate",
     category: "Luxury",
-    image: "/images/services/corporate-rentals-tile.jpg",
     ctaLabel: "Contact Concierge",
     ctaTo: "/contact",
   },
@@ -662,7 +658,6 @@ export const offers: Offer[] = [
     minDays: 1,
     badge: "Airport Concierge",
     category: "SUV & Family",
-    image: "/images/services/airport-transfers-tile.jpg",
     ctaLabel: "Browse Vehicles",
     ctaTo: "/fleet",
   },
