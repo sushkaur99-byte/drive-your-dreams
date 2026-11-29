@@ -323,80 +323,45 @@ export function WorkspaceDialog({
         </motion.button>
 
         {isLogin ? (
-          <div className="heritage-auth-grid">
-            {/* LEFT PANEL — LUCKNOW HERITAGE */}
-            <motion.div
-              animate={shouldReduceMotion ? undefined : { opacity: 1, x: 0 }}
-              className="heritage-auth-visual"
-              initial={shouldReduceMotion ? undefined : { opacity: 0.7, x: -12 }}
-              transition={{ duration: 0.5, ease: LUXURY_EASE }}
-            >
-              {/* Cohesive Golden-Hour Lucknow Heritage & Luxury Sedan Campaign Photograph */}
-              <img
-                alt="Luxury Audi A6 sedan parked at Bara Imambara in Lucknow at golden hour"
-                className="heritage-auth-bg-img"
-                src="/images/hero/lucknow-auth-composite.jpg"
-              />
-              <div aria-hidden="true" className="heritage-auth-sunset-overlay" />
-
-              {/* Subtle Nawabi Architectural Arch & Geometric Ornament */}
+          <div className="heritage-auth-stage">
+            {/* TOP SECTION — DEEP CHOCOLATE BROWN WITH SUBTLE HERITAGE ARCH PATTERN (NO IMAGES) */}
+            <header className="heritage-auth-top-hero">
               <svg
                 aria-hidden="true"
-                className="heritage-auth-nawabi-arch"
+                className="heritage-auth-arch-pattern"
                 fill="none"
-                preserveAspectRatio="none"
-                viewBox="0 0 400 520"
+                preserveAspectRatio="xMidYMid slice"
+                viewBox="0 0 480 180"
               >
                 <path
-                  d="M28 520 V155 C28 102 95 74 200 26 C305 74 372 102 372 155 V520"
-                  stroke="rgba(197, 164, 109, 0.34)"
-                  strokeWidth="1.2"
+                  d="M40 180 V92 C40 52 135 28 240 12 C345 28 440 52 440 92 V180"
+                  stroke="rgba(208, 185, 155, 0.28)"
+                  strokeWidth="1"
                 />
                 <path
-                  d="M42 520 V164 C42 116 105 90 200 46 C295 90 358 116 358 164 V520"
-                  stroke="rgba(247, 243, 235, 0.16)"
+                  d="M78 180 V100 C78 66 155 46 240 32 C325 46 402 66 402 100 V180"
+                  stroke="rgba(246, 240, 231, 0.14)"
                   strokeWidth="0.9"
                 />
               </svg>
 
-              {/* Heritage Heading & Supporting Text */}
-              <div className="heritage-auth-visual-copy">
-                <span className="heritage-auth-emblem" aria-hidden="true">⚜</span>
-                <p className="heritage-auth-welcome">Welcome to Lucknow</p>
-                <p className="heritage-auth-tagline">Drive Your Dreams</p>
+              <div className="heritage-auth-brand">
+                <span aria-hidden="true" className="brand-monogram">DYD</span>
+                <div className="heritage-auth-brand-text">
+                  <span className="brand-caption">DRIVE YOUR DREAMS</span>
+                  <span className="heritage-auth-brand-sub">LUCKNOW · LUXURY MOBILITY</span>
+                </div>
               </div>
 
-              {/* Elegant Curved Divider (Desktop / Tablet) */}
-              <svg
-                aria-hidden="true"
-                className="heritage-auth-curve"
-                preserveAspectRatio="none"
-                viewBox="0 0 80 600"
-              >
-                <path
-                  d="M80 0 L80 600 L18 600 C68 470 0 350 42 220 C68 135 55 55 18 0 Z"
-                  fill="#F7F1E8"
-                />
-                <path
-                  d="M18 0 C55 55 68 135 42 220 C0 350 68 470 18 600"
-                  fill="none"
-                  stroke="rgba(197, 164, 109, 0.55)"
-                  strokeWidth="1.5"
-                />
-              </svg>
-            </motion.div>
+              <div className="heritage-auth-visual-copy">
+                <p className="heritage-auth-welcome">Welcome Back.</p>
+                <p className="heritage-auth-tagline">YOUR JOURNEY CONTINUES HERE</p>
+              </div>
+            </header>
 
-            {/* RIGHT PANEL — AUTHENTICATION FORM (EMAIL + PASSWORD ONLY) */}
+            {/* LOGIN SECTION — WARM CREAM BACKGROUND */}
             <div className="heritage-auth-form-panel">
               <div className="heritage-auth-form-inner">
-                <div className="heritage-auth-brand">
-                  <span aria-hidden="true" className="brand-monogram">DYD</span>
-                  <div className="heritage-auth-brand-text">
-                    <span className="brand-caption">DRIVE YOUR DREAMS</span>
-                    <span className="heritage-auth-brand-sub">LUCKNOW · LUXURY MOBILITY</span>
-                  </div>
-                </div>
-
                 <AnimatePresence mode="wait">
                   <motion.div
                     animate={{ opacity: 1, y: 0 }}

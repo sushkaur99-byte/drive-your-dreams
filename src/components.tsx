@@ -580,7 +580,7 @@ export function VehicleCard({
             style={{ display: "inline-flex" }}
             transition={{ duration: 0.35, ease: LUXURY_EASE }}
           >
-            <Heart size={16} fill={isFavorite ? "#7A2330" : "none"} color={isFavorite ? "#7A2330" : "#2B1A12"} />
+            <Heart size={16} fill={isFavorite ? "#78634D" : "none"} color={isFavorite ? "#78634D" : "#29231E"} />
           </motion.span>
         </motion.button>
       </div>

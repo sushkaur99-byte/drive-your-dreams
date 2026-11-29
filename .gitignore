@@ -15,6 +15,7 @@ yarn-debug.log*
 yarn-error.log*
 pnpm-debug.log*
 uploads/
+private_storage/
 
 # OS & Editor Artifacts
 .DS_Store
@@ -22,3 +23,5 @@ Thumbs.db
 .vscode/*
 !.vscode/extensions.json
 .idea/
+.vercel/
+.agent/

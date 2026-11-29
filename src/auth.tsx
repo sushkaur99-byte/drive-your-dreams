@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
+import { IS_FRONTEND_PREVIEW_MODE, PREVIEW_CUSTOMER_USER } from "./previewMode";
 
 export type AuthUser = {
   id: string;
@@ -47,6 +48,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState(true);
 
   const refreshSession = useCallback(async (): Promise<AuthUser | null> => {
+    if (IS_FRONTEND_PREVIEW_MODE) {
+      setUser(PREVIEW_CUSTOMER_USER);
+      setLoading(false);
+      return PREVIEW_CUSTOMER_USER;
+    }
     try {
       const res = await fetch("/api/auth/me", { credentials: "include" });
       if (!res.ok) {

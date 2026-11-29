@@ -4,7 +4,7 @@ import cors from "cors";
 import helmet from "helmet";
 import morgan from "morgan";
 import { Pool } from "pg";
-import { v4 as uuidv4 } from "uuid";
+import crypto from "crypto";
 import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
@@ -33,27 +33,54 @@ import {
   validatePasswordStrength,
   verifyPassword,
 } from "./server/auth.js";
-import {
-  createRazorpayOrder,
-  createRazorpayRefund,
-  getRazorpayConfig,
-  verifyCheckoutSignature,
-  verifyWebhookSignature,
-} from "./server/integrations/razorpay.js";
 import { getEmailConfig } from "./server/integrations/email.js";
 import { getWhatsAppConfig } from "./server/integrations/whatsapp.js";
 import {
+  dispatchNotificationSafely,
   notifyBookingCancelled,
   notifyBookingCreated,
-  notifyOnlinePaymentCaptured,
   notifyPasswordReset,
-  notifyRefundUpdate,
   notifyVehicleApprovalDecision,
   notifyVendorApplication,
   notifyVendorPayoutSettled,
   notifyVendorStatusDecision,
   notifyWelcomeRegistration,
 } from "./server/integrations/notifications.js";
+import {
+  ALLOWED_KYC_DOCUMENT_TYPES,
+  evaluateBookingHandoverKycEligibility,
+  extractLast4,
+  hashSensitiveIdentifier,
+  parseAndValidateKycUpload,
+  readDecryptedKycDocument,
+  storeEncryptedKycDocument,
+} from "./server/kyc-storage.js";
+import {
+  getDigiLockerReadiness,
+  validateCallbackPreconditions,
+  verifyCustomerBookingOwnership,
+} from "./server/digilocker.js";
+import {
+  buildAllowedCorsOrigins,
+  buildHelmetCspDirectives,
+  buildPostgresPoolConfig,
+  buildPostgresSslConfig,
+  createKeyedRateLimiter,
+  formatBookingReferenceView,
+  getTrustedClientIp,
+  isCorsOriginAllowed,
+  noStoreMiddleware,
+  parsePositiveIntEnv,
+  sanitizeRequestLogUrl,
+  setNoStoreHeaders,
+} from "./server/security.js";
+import {
+  normalizeVendorDocumentType,
+  parseAndValidateVendorDocument,
+  readDecryptedVendorDocument,
+  sanitizeVendorDocForClient,
+  storeEncryptedVendorDocument,
+} from "./server/vendor-doc-storage.js";
 
 dotenv.config();
 
@@ -62,210 +89,57 @@ const __dirname = path.dirname(__filename);
 
 const app = express();
 const PORT = process.env.PORT || 3000;
+const IS_VERCEL = Boolean(process.env.VERCEL);
+if (IS_VERCEL || process.env.TRUST_PROXY === "1" || process.env.TRUST_PROXY === "true") {
+  // Trust the single immediate edge proxy hop (Vercel) without trusting arbitrary spoofed hops
+  app.set("trust proxy", 1);
+}
+const ALLOWED_CORS_ORIGINS = buildAllowedCorsOrigins(process.env);
+const digilockerStartLimiter = createKeyedRateLimiter({ maxAttempts: 10, windowMs: 15 * 60 * 1000 });
+const digilockerCallbackLimiter = createKeyedRateLimiter({ maxAttempts: 30, windowMs: 15 * 60 * 1000 });
+
+// Configurable rate limits for booking creation, booking lookup, and reverse-geocoding (Phase 8, Step 2 / H3)
+const BOOKING_RATE_WINDOW_MS = parsePositiveIntEnv(process.env.RATE_LIMIT_WINDOW_MS, 15 * 60 * 1000, { min: 1000, max: 86400000 });
+const bookingCreateIpLimiter = createKeyedRateLimiter({
+  maxAttempts: parsePositiveIntEnv(process.env.RATE_LIMIT_BOOKINGS_IP_MAX, 15, { min: 1, max: 500 }),
+  windowMs: BOOKING_RATE_WINDOW_MS,
+});
+const bookingCreateUserLimiter = createKeyedRateLimiter({
+  maxAttempts: parsePositiveIntEnv(process.env.RATE_LIMIT_BOOKINGS_USER_MAX, 10, { min: 1, max: 500 }),
+  windowMs: BOOKING_RATE_WINDOW_MS,
+});
+const bookingLookupIpLimiter = createKeyedRateLimiter({
+  maxAttempts: parsePositiveIntEnv(process.env.RATE_LIMIT_BOOKING_LOOKUP_IP_MAX, 30, { min: 1, max: 1000 }),
+  windowMs: BOOKING_RATE_WINDOW_MS,
+});
+const reverseGeocodeIpLimiter = createKeyedRateLimiter({
+  maxAttempts: parsePositiveIntEnv(process.env.RATE_LIMIT_GEOCODE_IP_MAX, 40, { min: 1, max: 1000 }),
+  windowMs: BOOKING_RATE_WINDOW_MS,
+});
 
 app.use(
   helmet({
-    contentSecurityPolicy: false,
+    contentSecurityPolicy: {
+      directives: buildHelmetCspDirectives(process.env),
+    },
     crossOriginEmbedderPolicy: false,
   })
 );
-app.use(cors({ origin: true, credentials: true }));
-app.use(morgan("dev"));
-
-// Phase 7: Razorpay Webhook MUST receive exact raw body bytes BEFORE express.json() parses it.
-app.post(
-  "/api/webhooks/razorpay",
-  express.raw({ type: "application/json", limit: "2mb" }),
-  async (req, res) => {
-    try {
-      const signature = String(req.headers["x-razorpay-signature"] || "").trim();
-      const rawBody = req.body;
-      const isValidSig = verifyWebhookSignature({ rawBody, signature });
-
-      let parsed = null;
-      try {
-        parsed = JSON.parse(Buffer.isBuffer(rawBody) ? rawBody.toString("utf8") : String(rawBody || "{}"));
-      } catch {
-        return res.status(400).json({ error: "Invalid JSON webhook payload." });
+app.use(
+  cors({
+    origin(origin, callback) {
+      if (isCorsOriginAllowed(origin, ALLOWED_CORS_ORIGINS)) {
+        return callback(null, true);
       }
-
-      const eventType = String(parsed?.event || "unknown").slice(0, 80);
-      const entity =
-        parsed?.payload?.payment?.entity ||
-        parsed?.payload?.refund?.entity ||
-        parsed?.payload?.order?.entity ||
-        {};
-      const headerEventId = String(req.headers["x-razorpay-event-id"] || "").trim();
-      const eventId = (headerEventId || `${eventType}:${entity.id || uuidv4()}`).slice(0, 140);
-
-      if (!isValidSig) {
-        if (pool) {
-          await pool
-            .query(
-              `INSERT INTO webhook_events (provider, event_id, event_type, signature_valid, processed, error_message)
-               VALUES ('razorpay', $1, $2, FALSE, FALSE, 'Invalid webhook signature')
-               ON CONFLICT (event_id) DO NOTHING`,
-              [`invalid:${uuidv4()}`, eventType]
-            )
-            .catch(() => {});
-        }
-        return res.status(400).json({ error: "Invalid Razorpay webhook signature." });
-      }
-
-      if (!pool) {
-        return res.status(503).json({ error: "Database connection required for webhook processing." });
-      }
-
-      // Idempotent deduplication via UNIQUE(event_id)
-      const ins = await pool.query(
-        `INSERT INTO webhook_events (provider, event_id, event_type, signature_valid, processed, payload)
-         VALUES ('razorpay', $1, $2, TRUE, FALSE, $3)
-         ON CONFLICT (event_id) DO NOTHING
-         RETURNING id`,
-        [eventId, eventType, JSON.stringify(parsed)]
-      );
-      if (ins.rows.length === 0) {
-        return res.status(200).json({ received: true, duplicate: true });
-      }
-      const webhookRowId = ins.rows[0].id;
-
-      try {
-        if (eventType === "payment.captured") {
-          const orderId = entity.order_id;
-          const paymentId = entity.id;
-          const method = entity.method || null;
-          const capturedPaise = Number(entity.amount || 0);
-
-          const client = await pool.connect();
-          let capturedBooking = null;
-          try {
-            await client.query("BEGIN");
-            const txRes = await client.query(
-              `SELECT * FROM payment_transactions WHERE provider_order_id = $1 FOR UPDATE`,
-              [orderId]
-            );
-            if (txRes.rows.length > 0) {
-              const tx = txRes.rows[0];
-              if (tx.status !== "captured" && tx.status !== "refunded") {
-                if (capturedPaise > 0 && capturedPaise !== Number(tx.amount_paise)) {
-                  throw new Error(`Captured amount mismatch: expected ${tx.amount_paise}, got ${capturedPaise}`);
-                }
-                await client.query(
-                  `UPDATE payment_transactions
-                   SET provider_payment_id = COALESCE(provider_payment_id, $2),
-                       status = 'captured',
-                       payment_method = COALESCE($3, payment_method),
-                       raw_payload = $4,
-                       updated_at = NOW()
-                   WHERE id = $1`,
-                  [tx.id, paymentId, method, JSON.stringify(entity)]
-                );
-                const bUpd = await client.query(
-                  `UPDATE bookings
-                   SET status = CASE WHEN status IN ('enquiry','pending') THEN 'confirmed' ELSE status END,
-                       payment_status = 'paid_online',
-                       payment_expires_at = NULL,
-                       updated_at = NOW()
-                   WHERE id = $1
-                   RETURNING *`,
-                  [tx.booking_id]
-                );
-                capturedBooking = bUpd.rows[0] || null;
-              }
-            }
-            await client.query("COMMIT");
-          } catch (txErr) {
-            await client.query("ROLLBACK").catch(() => {});
-            throw txErr;
-          } finally {
-            client.release();
-          }
-
-          if (capturedBooking) {
-            notifyOnlinePaymentCaptured(pool, {
-              booking: capturedBooking,
-              paymentId,
-              amountPaise: capturedPaise || Math.round(Number(capturedBooking.total_rental_payable) * 100),
-            }).catch(() => {});
-          }
-        } else if (eventType === "payment.failed") {
-          const orderId = entity.order_id;
-          const paymentId = entity.id;
-          const reason = entity.error_description || entity.error_reason || "Payment failed";
-          const txRes = await pool.query(
-            `UPDATE payment_transactions
-             SET provider_payment_id = COALESCE(provider_payment_id, $2),
-                 status = CASE WHEN status IN ('captured','refund_pending','refunded') THEN status ELSE 'failed' END,
-                 failure_reason = $3,
-                 raw_payload = $4,
-                 updated_at = NOW()
-             WHERE provider_order_id = $1
-             RETURNING booking_id, status`,
-            [orderId, paymentId, reason, JSON.stringify(entity)]
-          );
-          if (txRes.rows[0] && txRes.rows[0].status === "failed") {
-            await pool.query(
-              `UPDATE bookings
-               SET payment_status = CASE WHEN payment_status IN ('paid_online','paid_cash','paid_transfer','refunded') THEN payment_status ELSE 'payment_failed' END,
-                   updated_at = NOW()
-               WHERE id = $1`,
-              [txRes.rows[0].booking_id]
-            );
-          }
-        } else if (eventType === "refund.processed" || eventType === "refund.failed") {
-          const refundId = entity.id;
-          const paymentId = entity.payment_id;
-          const isProcessed = eventType === "refund.processed";
-          const nextTxStatus = isProcessed ? "refunded" : "refund_failed";
-          const txRes = await pool.query(
-            `UPDATE payment_transactions
-             SET provider_refund_id = COALESCE(provider_refund_id, $2),
-                 status = $3,
-                 raw_payload = $4,
-                 updated_at = NOW()
-             WHERE provider_payment_id = $1 OR provider_refund_id = $2
-             RETURNING booking_id, amount_paise, refund_amount_paise`,
-            [paymentId, refundId, nextTxStatus, JSON.stringify(entity)]
-          );
-          if (txRes.rows[0]) {
-            const bRes = await pool.query(
-              `UPDATE bookings
-               SET payment_status = $2, updated_at = NOW()
-               WHERE id = $1
-               RETURNING *`,
-              [txRes.rows[0].booking_id, isProcessed ? "refunded" : "paid_online"]
-            );
-            if (bRes.rows[0]) {
-              notifyRefundUpdate(pool, {
-                booking: bRes.rows[0],
-                status: isProcessed ? "refunded" : "refund_failed",
-                refundId,
-                amountPaise: txRes.rows[0].refund_amount_paise || txRes.rows[0].amount_paise,
-              }).catch(() => {});
-            }
-          }
-        }
-
-        await pool.query("UPDATE webhook_events SET processed = TRUE WHERE id = $1", [webhookRowId]);
-        return res.status(200).json({ received: true, processed: true });
-      } catch (procErr) {
-        await pool
-          .query("UPDATE webhook_events SET error_message = $2 WHERE id = $1", [
-            webhookRowId,
-            String(procErr.message || "Processing error").slice(0, 500),
-          ])
-          .catch(() => {});
-        console.error("[POST /api/webhooks/razorpay]", procErr.message);
-        return res.status(500).json({ error: "Webhook processing failed." });
-      }
-    } catch (err) {
-      console.error("[POST /api/webhooks/razorpay]", err.message);
-      res.status(500).json({ error: "Webhook handler error." });
-    }
-  }
+      return callback(null, false);
+    },
+    credentials: true,
+  })
 );
+morgan.token("safe-url", (req) => sanitizeRequestLogUrl(req));
+app.use(morgan(":method :safe-url :status :response-time ms - :res[content-length]"));
 
-app.use(express.json({ limit: "8mb" }));
+app.use(express.json({ limit: "4.5mb" }));
 
 // 1. Serve the React + Vite production build from dist (never cache index.html so rebuilds appear immediately)
 app.use(
@@ -298,17 +172,11 @@ let pool = null;
 if (process.env.DATABASE_URL && process.env.DATABASE_URL.trim() !== "") {
   try {
     const dbUrl = process.env.DATABASE_URL.trim();
-    const isLocalHost = /@(localhost|127\.0\.0\.1|::1)(:|\/)/i.test(dbUrl);
-    const useSsl =
-      process.env.PGSSLMODE === "disable"
-        ? false
-        : !isLocalHost || process.env.NODE_ENV === "production" || process.env.PGSSLMODE === "require";
-    pool = new Pool({
-      connectionString: dbUrl,
-      ssl: useSsl
-        ? { rejectUnauthorized: process.env.DB_SSL_REJECT_UNAUTHORIZED === "true" }
-        : false,
-    });
+    const sslConfig = buildPostgresSslConfig(process.env);
+    if (sslConfig && sslConfig.rejectUnauthorized === false) {
+      console.warn("[DB] Warning: DB_SSL_REJECT_UNAUTHORIZED=false is set in non-production mode.");
+    }
+    pool = new Pool(buildPostgresPoolConfig(process.env, sslConfig));
     pool.on("connect", () => console.log("[DB] Connected to PostgreSQL / Supabase"));
     pool.on("error", (err) => console.error("[DB] Unexpected error on idle client", err.message));
   } catch (e) {
@@ -1024,6 +892,48 @@ function isVehiclePubliclyVisible(vehicle) {
   return approved && published;
 }
 
+function toSafePublicNumber(value) {
+  if (value === undefined || value === null || value === "") return null;
+  const num = Number(value);
+  return Number.isFinite(num) ? num : null;
+}
+
+/**
+ * Positive 25-field public catalog allowlist matching Migration 008 column grants.
+ * Never exposes vendor_id, ownership_type, approval_status, is_published,
+ * approval_notes, registration_number, *_document_url, submitted_at, or resubmission_count.
+ */
+function serializePublicVehicle(v) {
+  if (!v) return null;
+  return {
+    id: v.id ?? null,
+    slug: v.slug ?? null,
+    name: v.name ?? null,
+    variant: v.variant ?? null,
+    year: toSafePublicNumber(v.year),
+    category: v.category ?? null,
+    body_type: v.body_type ?? null,
+    fuel: v.fuel ?? null,
+    transmission: v.transmission ?? null,
+    seats: toSafePublicNumber(v.seats),
+    daily_price: toSafePublicNumber(v.daily_price),
+    km_per_day: toSafePublicNumber(v.km_per_day),
+    extra_km_rate: toSafePublicNumber(v.extra_km_rate),
+    security_deposit: toSafePublicNumber(v.security_deposit),
+    deposit_note: v.deposit_note ?? null,
+    engine: v.engine ?? null,
+    mileage: v.mileage ?? null,
+    image_primary: v.image_primary ?? null,
+    image_rear: v.image_rear ?? null,
+    image_side: v.image_side ?? null,
+    image_interior: v.image_interior ?? null,
+    is_available: v.is_available !== false,
+    is_featured: Boolean(v.is_featured),
+    created_at: v.created_at ?? null,
+    updated_at: v.updated_at ?? null,
+  };
+}
+
 /**
  * Requires an active authenticated user session (any role).
  */
@@ -1107,73 +1017,6 @@ function validateSafeUrlOrUpload(raw) {
   return null;
 }
 
-const PENDING_PAYMENT_HOLD_MINUTES = 20;
-
-/**
- * Safely expires unpaid online-payment holds whose payment_expires_at has passed.
- * Never touches offline bookings (payment_expires_at IS NULL) or paid bookings.
- */
-async function releaseExpiredPendingPaymentBookings() {
-  if (!pool) return 0;
-  try {
-    const res = await pool.query(
-      `UPDATE bookings
-       SET status = 'cancelled',
-           payment_status = 'payment_expired',
-           updated_at = NOW()
-       WHERE status = 'pending'
-         AND payment_status = 'pending_online'
-         AND payment_expires_at IS NOT NULL
-         AND payment_expires_at <= NOW()
-       RETURNING id, booking_reference`
-    );
-    return res.rows.length;
-  } catch (err) {
-    console.warn("[releaseExpiredPendingPaymentBookings]", err.message);
-    return 0;
-  }
-}
-
-// Background safety sweep every 60 seconds (unref so clean process shutdown isn't blocked)
-const expirySweepTimer = setInterval(() => {
-  releaseExpiredPendingPaymentBookings().catch(() => {});
-}, 60 * 1000);
-if (typeof expirySweepTimer.unref === "function") expirySweepTimer.unref();
-
-/**
- * Verifies that the caller is authorized to initiate or verify payment for a booking.
- * - Authenticated user must match booking.customer_id or booking.customer_email (or be admin).
- * - Guest booking (unregistered customer without password_hash) must provide matching customerEmail.
- */
-async function verifyBookingPaymentOwnership(req, booking, suppliedEmail) {
-  const authUser = await resolveAuthenticatedUser(req).catch(() => null);
-  if (authUser) {
-    if (authUser.role === "admin") return { authorized: true, authUser };
-    const matchesId = booking.customer_id && String(booking.customer_id) === String(authUser.id);
-    const matchesEmail =
-      booking.customer_email && String(booking.customer_email).toLowerCase() === String(authUser.email).toLowerCase();
-    if (matchesId || matchesEmail) return { authorized: true, authUser };
-    return { authorized: false, status: 403, error: "You are not authorized to access payment for this booking." };
-  }
-
-  // Unauthenticated caller: only allowed for guest bookings (no registered password_hash) with exact matching email
-  const cleanSupplied = String(suppliedEmail || "").trim().toLowerCase();
-  if (!cleanSupplied || cleanSupplied !== String(booking.customer_email || "").trim().toLowerCase()) {
-    return { authorized: false, status: 401, error: "Authentication or matching booking email is required." };
-  }
-  if (pool && booking.customer_id) {
-    const cRes = await pool.query("SELECT password_hash FROM customers WHERE id = $1 LIMIT 1", [booking.customer_id]);
-    if (cRes.rows[0]?.password_hash) {
-      return {
-        authorized: false,
-        status: 401,
-        error: "This booking belongs to a registered account. Please sign in to complete payment.",
-      };
-    }
-  }
-  return { authorized: true, authUser: null };
-}
-
 // POST /api/auth/register
 app.post("/api/auth/register", async (req, res) => {
   try {
@@ -1245,7 +1088,7 @@ app.post("/api/auth/register", async (req, res) => {
         savedUser = existing;
       } else {
         savedUser = {
-          id: "c-" + uuidv4().slice(0, 8),
+          id: "c-" + crypto.randomUUID().slice(0, 8),
           full_name: contactCheck.name,
           email: contactCheck.email,
           phone: contactCheck.phone,
@@ -1263,11 +1106,13 @@ app.post("/api/auth/register", async (req, res) => {
     const { rawToken } = await createAuthSession(savedUser.id, false);
     setSessionCookie(res, rawToken, false);
 
-    notifyWelcomeRegistration(pool, {
-      email: savedUser.email,
-      name: savedUser.full_name,
-      customerId: savedUser.id,
-    }).catch(() => {});
+    await dispatchNotificationSafely(() =>
+      notifyWelcomeRegistration(pool, {
+        email: savedUser.email,
+        name: savedUser.full_name,
+        customerId: savedUser.id,
+      })
+    );
 
     res.status(201).json({
       success: true,
@@ -1395,11 +1240,13 @@ app.post("/api/auth/forgot-password", async (req, res) => {
         console.log(`[DYD Auth] Password reset code for ${cleanEmail}: ${code} (expires in 15m)`);
       }
 
-      notifyPasswordReset(pool, {
-        email: cleanEmail,
-        name: customer.full_name,
-        code,
-      }).catch(() => {});
+      await dispatchNotificationSafely(() =>
+        notifyPasswordReset(pool, {
+          email: cleanEmail,
+          name: customer.full_name,
+          code,
+        })
+      );
     }
 
     res.json({
@@ -1519,7 +1366,11 @@ app.get("/api/auth/my-bookings", async (req, res) => {
                 rental_days, included_km, extra_km_rate,
                 base_rental, additional_charges, tax_rate_percent, tax_amount,
                 total_rental_payable, estimated_rental, security_deposit_amount,
-                security_deposit_note, whatsapp_message, status, payment_status, created_at
+                security_deposit_note, whatsapp_message, status, payment_status,
+                total_paid, total_refunded,
+                GREATEST(0, total_paid - total_refunded)::numeric AS net_paid,
+                CASE WHEN status = 'cancelled' THEN 0 ELSE GREATEST(0, COALESCE(total_rental_payable, estimated_rental) - total_paid + total_refunded) END::numeric AS balance_due,
+                created_at
          FROM bookings
          WHERE customer_id = $1 OR LOWER(customer_email) = $2
          ORDER BY created_at DESC`,
@@ -1528,9 +1379,27 @@ app.get("/api/auth/my-bookings", async (req, res) => {
       return res.json({ bookings: result.rows });
     }
 
-    const mine = fallbackBookings.filter(
-      (b) => b.customer_id === user.id || String(b.customer_email || "").toLowerCase() === user.email.toLowerCase()
-    );
+    const mine = fallbackBookings
+      .filter(
+        (b) => b.customer_id === user.id || String(b.customer_email || "").toLowerCase() === user.email.toLowerCase()
+      )
+      .map((b) => {
+        const payable = Number(b.total_rental_payable ?? b.estimated_rental ?? 0);
+        const totalPaid = Number(b.total_paid ?? 0);
+        const totalRefunded = Number(b.total_refunded ?? 0);
+        const netPaid = Math.max(0, Math.round((totalPaid - totalRefunded) * 100) / 100);
+        const balanceDue =
+          b.status === "cancelled"
+            ? 0
+            : Math.max(0, Math.round((payable - totalPaid + totalRefunded) * 100) / 100);
+        return {
+          ...b,
+          total_paid: totalPaid,
+          total_refunded: totalRefunded,
+          net_paid: netPaid,
+          balance_due: balanceDue,
+        };
+      });
     res.json({ bookings: mine });
   } catch (err) {
     console.error("[GET /api/auth/my-bookings]", err.message);
@@ -1623,13 +1492,15 @@ app.post("/api/auth/my-bookings/:reference/cancel", async (req, res) => {
         return res.status(400).json({ error: `Bookings with status "${current.status}" cannot be cancelled online.` });
       }
       const updated = await pool.query(
-        `UPDATE bookings SET status = 'cancelled', payment_expires_at = NULL, updated_at = NOW()
+        `UPDATE bookings SET status = 'cancelled', updated_at = NOW()
          WHERE id = $1
          RETURNING *`,
         [current.id]
       );
       if (updated.rows[0]) {
-        notifyBookingCancelled(pool, { booking: updated.rows[0], reason: "Cancelled by customer" }).catch(() => {});
+        await dispatchNotificationSafely(() =>
+          notifyBookingCancelled(pool, { booking: updated.rows[0], reason: "Cancelled by customer" })
+        );
       }
       return res.json({
         success: true,
@@ -1657,8 +1528,19 @@ app.post("/api/auth/my-bookings/:reference/cancel", async (req, res) => {
   }
 });
 
-// GET /api/locations/reverse-geocode (Free OpenStreetMap Nominatim proxy — no API key required)
+// GET /api/locations/reverse-geocode (Free OpenStreetMap Nominatim proxy — IP rate-limited, no API key required)
 app.get("/api/locations/reverse-geocode", async (req, res) => {
+  const clientIp = getTrustedClientIp(req);
+  const ipRate = reverseGeocodeIpLimiter.check(`ip:${clientIp}`);
+  if (!ipRate.allowed) {
+    res.setHeader("Retry-After", String(ipRate.retryAfterSec));
+    setNoStoreHeaders(res);
+    return res.status(429).json({
+      error: "Too many location lookup requests. Please wait a moment or enter your address manually.",
+      code: "RATE_LIMITED",
+    });
+  }
+
   const lat = Number(req.query.lat);
   const lon = Number(req.query.lon ?? req.query.lng);
 
@@ -1805,7 +1687,7 @@ app.post("/api/pricing/quote", async (req, res) => {
     });
   } catch (err) {
     console.error("[POST /api/pricing/quote]", err.message);
-    if (isDatabaseConnectivityError(err) || pool) {
+    if (isDatabaseConnectivityError(err)) {
       return res.status(503).json({ error: "Booking service is temporarily unavailable. Please try again shortly." });
     }
     res.status(500).json({ error: "Unable to calculate pricing quote right now." });
@@ -1815,7 +1697,6 @@ app.post("/api/pricing/quote", async (req, res) => {
 // GET /api/vehicles (Supports date-range availability search)
 app.get("/api/vehicles", async (req, res) => {
   try {
-    await releaseExpiredPendingPaymentBookings();
     const { featured, category, body_type, from, to, pickupTime, returnTime, onlyAvailable } = req.query;
     const { vehicles: allVehicles } = await getAllVehiclesFromStore();
 
@@ -1851,10 +1732,7 @@ app.get("/api/vehicles", async (req, res) => {
       const hasConflict = window ? blockedIds.has(String(v.id)) || blockedSlugs.has(String(v.slug)) : false;
       const availableForDates = baseAvailable && !hasConflict;
       return {
-        ...v,
-        daily_price: Number(v.daily_price),
-        km_per_day: Number(v.km_per_day),
-        extra_km_rate: Number(v.extra_km_rate),
+        ...serializePublicVehicle(v),
         available_for_dates: availableForDates,
         unavailable_reason: !baseAvailable
           ? "Currently unavailable in fleet"
@@ -1894,7 +1772,6 @@ app.get("/api/vehicles", async (req, res) => {
 // GET /api/vehicles/:slug/availability
 app.get("/api/vehicles/:slug/availability", async (req, res) => {
   try {
-    await releaseExpiredPendingPaymentBookings();
     const { slug } = req.params;
     const { from, to, pickupTime = "10:00 AM", returnTime = "10:00 AM" } = req.query;
 
@@ -1948,7 +1825,7 @@ app.get("/api/vehicles/:slug", async (req, res) => {
     if (!vehicle || !isVehiclePubliclyVisible(vehicle)) {
       return res.status(404).json({ error: "Vehicle not found" });
     }
-    res.json({ vehicle });
+    res.json({ vehicle: serializePublicVehicle(vehicle) });
   } catch (err) {
     console.error("[GET /api/vehicles/:slug]", err.message);
     res.status(503).json({ error: "Vehicle service is temporarily unavailable. Please try again shortly." });
@@ -1994,10 +1871,10 @@ app.post("/api/vehicles", requireAdmin, async (req, res) => {
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, "-")
       .replace(/^-+|-+$/g, "");
-    const slug = baseSlug || `vehicle-${uuidv4().slice(0, 6)}`;
+    const slug = baseSlug || `vehicle-${crypto.randomUUID().slice(0, 6)}`;
 
     const newVehicle = {
-      id: "v-" + uuidv4().slice(0, 6),
+      id: "v-" + crypto.randomUUID().slice(0, 6),
       slug,
       name,
       variant: String(req.body?.variant || "Standard").trim(),
@@ -2182,14 +2059,12 @@ app.patch("/api/admin/vehicles/:slug/approval", requireAdmin, async (req, res) =
       }
       const updatedCar = result.rows[0];
       if (updatedCar.vendor_id) {
-        pool
-          .query("SELECT * FROM vendors WHERE id = $1 LIMIT 1", [updatedCar.vendor_id])
-          .then((vnRes) => {
-            if (vnRes.rows[0]) {
-              return notifyVehicleApprovalDecision(pool, { vendor: vnRes.rows[0], vehicle: updatedCar });
-            }
-          })
-          .catch(() => {});
+        await dispatchNotificationSafely(async () => {
+          const vnRes = await pool.query("SELECT * FROM vendors WHERE id = $1 LIMIT 1", [updatedCar.vendor_id]);
+          if (vnRes.rows[0]) {
+            return notifyVehicleApprovalDecision(pool, { vendor: vnRes.rows[0], vehicle: updatedCar });
+          }
+        });
       }
       return res.json({ success: true, vehicle: updatedCar });
     }
@@ -2238,6 +2113,30 @@ app.delete("/api/vehicles/:slug", requireAdmin, async (req, res) => {
 // ============================================================================
 app.post("/api/bookings", async (req, res) => {
   try {
+    const clientIp = getTrustedClientIp(req);
+    const ipRate = bookingCreateIpLimiter.check(`ip:${clientIp}`);
+    if (!ipRate.allowed) {
+      res.setHeader("Retry-After", String(ipRate.retryAfterSec));
+      setNoStoreHeaders(res);
+      return res.status(429).json({
+        error: "Too many booking requests from this network. Please wait a few minutes and try again.",
+        code: "RATE_LIMITED",
+      });
+    }
+
+    const sessionUserForRate = await resolveAuthenticatedUser(req).catch(() => null);
+    if (sessionUserForRate?.id) {
+      const userRate = bookingCreateUserLimiter.check(`user:${sessionUserForRate.id}`);
+      if (!userRate.allowed) {
+        res.setHeader("Retry-After", String(userRate.retryAfterSec));
+        setNoStoreHeaders(res);
+        return res.status(429).json({
+          error: "Too many booking attempts on your account. Please wait a few minutes before submitting another booking.",
+          code: "RATE_LIMITED",
+        });
+      }
+    }
+
     const {
       customerName,
       customerEmail,
@@ -2256,10 +2155,7 @@ app.post("/api/bookings", async (req, res) => {
       returnDate,
       pickupTime = "10:00 AM",
       returnTime = "10:00 AM",
-      paymentMode = "offline",
     } = req.body || {};
-    const isOnlinePaymentIntent = String(paymentMode || "offline").trim().toLowerCase() === "online";
-    await releaseExpiredPendingPaymentBookings();
 
     // 1. Validate customer details
     const customerCheck = validateCustomerDetails({ customerName, customerEmail, customerPhone });
@@ -2401,11 +2297,8 @@ app.post("/api/bookings", async (req, res) => {
         };
         const whatsappUrl = buildWhatsAppUrl({ booking: provisionalBooking, pricing });
 
-        const initialBookingStatus = isOnlinePaymentIntent ? "pending" : "confirmed";
-        const initialPaymentStatus = isOnlinePaymentIntent ? "pending_online" : "pending_offline";
-        const paymentExpiresAt = isOnlinePaymentIntent
-          ? new Date(Date.now() + PENDING_PAYMENT_HOLD_MINUTES * 60 * 1000).toISOString()
-          : null;
+        const initialBookingStatus = "confirmed";
+        const initialPaymentStatus = "pending";
 
         const insertResult = await client.query(
           `INSERT INTO bookings (
@@ -2418,9 +2311,9 @@ app.post("/api/bookings", async (req, res) => {
             rental_days, included_km, estimated_rental, extra_km_rate,
             base_rental, additional_charges, tax_rate_percent, tax_amount, total_rental_payable,
             security_deposit_amount, security_deposit_note, pricing_breakdown,
-            whatsapp_message, status, payment_status, payment_expires_at
+            whatsapp_message, status, payment_status, total_paid, total_refunded
           ) VALUES (
-            $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38
+            $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39
           ) RETURNING *`,
           [
             bookingReference,
@@ -2460,14 +2353,15 @@ app.post("/api/bookings", async (req, res) => {
             whatsappUrl,
             initialBookingStatus,
             initialPaymentStatus,
-            paymentExpiresAt,
+            0,
+            0,
           ]
         );
 
         await client.query("COMMIT");
 
         const savedBooking = insertResult.rows[0];
-        notifyBookingCreated(pool, { booking: savedBooking }).catch(() => {});
+        await dispatchNotificationSafely(() => notifyBookingCreated(pool, { booking: savedBooking }));
 
         if (idempotencyKey) {
           recentIdempotencyKeys.set(idempotencyKey, {
@@ -2481,9 +2375,7 @@ app.post("/api/bookings", async (req, res) => {
           booking: savedBooking,
           pricing,
           whatsappUrl,
-          message: isOnlinePaymentIntent
-            ? "Reservation held for 20 minutes. Please complete online payment to confirm."
-            : "Booking confirmed and saved. You may also share your reference on WhatsApp for handover coordination.",
+          message: "Booking confirmed and saved. You may also share your reference on WhatsApp for handover coordination.",
         });
       } catch (err) {
         await client.query("ROLLBACK").catch(() => {});
@@ -2539,7 +2431,7 @@ app.post("/api/bookings", async (req, res) => {
       let customer = fallbackCustomers.find((c) => c.email === customerCheck.email);
       if (!customer) {
         customer = {
-          id: "c-" + uuidv4().slice(0, 8),
+          id: "c-" + crypto.randomUUID().slice(0, 8),
           full_name: customerCheck.name,
           email: customerCheck.email,
           phone: customerCheck.phone,
@@ -2558,7 +2450,7 @@ app.post("/api/bookings", async (req, res) => {
       const vehicleDisplayName = vehicle.variant ? `${vehicle.name} ${vehicle.variant}` : vehicle.name;
 
       const newBooking = {
-        id: "b-" + uuidv4().slice(0, 8),
+        id: "b-" + crypto.randomUUID().slice(0, 8),
         booking_reference: bookingReference,
         customer_id: customer.id,
         vehicle_id: vehicle.id,
@@ -2594,7 +2486,9 @@ app.post("/api/bookings", async (req, res) => {
         security_deposit_note: pricing.refundableSecurityDeposit.note,
         pricing_breakdown: pricing,
         status: "confirmed",
-        payment_status: "pending_offline",
+        payment_status: "pending",
+        total_paid: 0,
+        total_refunded: 0,
         created_at: new Date().toISOString(),
       };
 
@@ -2632,29 +2526,43 @@ app.post("/api/bookings", async (req, res) => {
       recentIdempotencyKeys.delete(rawKey.trim().slice(0, 128));
     }
     console.error("[POST /api/bookings]", err.message);
-    if (isDatabaseConnectivityError(err) || pool) {
+    if (isDatabaseConnectivityError(err)) {
       return res.status(503).json({ error: "Booking service is temporarily unavailable. Please try again shortly." });
     }
     res.status(500).json({ error: "Failed to create booking. Please try again." });
   }
 });
 
-// GET /api/bookings/:reference (Safe booking reference lookup with masked PII)
-app.get("/api/bookings/:reference", async (req, res) => {
+// GET /api/bookings/:reference (Privacy-hardened role-scoped booking reference lookup — Phase 8, Step 2 / H1)
+app.get("/api/bookings/:reference", noStoreMiddleware, async (req, res) => {
+  const clientIp = getTrustedClientIp(req);
+  const ipRate = bookingLookupIpLimiter.check(`ip:${clientIp}`);
+  if (!ipRate.allowed) {
+    res.setHeader("Retry-After", String(ipRate.retryAfterSec));
+    return res.status(429).json({
+      error: "Too many booking lookup requests. Please wait a moment and try again.",
+      code: "RATE_LIMITED",
+    });
+  }
+
   const ref = String(req.params.reference || "").trim().toUpperCase();
   let booking = null;
 
   if (pool) {
     try {
       const result = await pool.query(
-        `SELECT booking_reference, vehicle_slug, vehicle_name, pickup_location, drop_location,
-                pickup_address, drop_address,
-                pickup_date, return_date, pickup_time, return_time, pickup_at, return_at,
-                rental_days, included_km, extra_km_rate, base_rental, additional_charges,
-                tax_rate_percent, tax_amount, total_rental_payable, estimated_rental,
-                security_deposit_amount, security_deposit_note, pricing_breakdown,
-                status, payment_status, customer_name, customer_email, customer_phone, created_at
-         FROM bookings WHERE UPPER(booking_reference) = $1 LIMIT 1`,
+        `SELECT b.id, b.booking_reference, b.customer_id, b.vehicle_id, b.vehicle_slug, b.vehicle_name,
+                b.pickup_location, b.drop_location, b.pickup_address, b.drop_address,
+                b.pickup_date, b.return_date, b.pickup_time, b.return_time, b.pickup_at, b.return_at,
+                b.rental_days, b.included_km, b.extra_km_rate, b.base_rental, b.additional_charges,
+                b.tax_rate_percent, b.tax_amount, b.total_rental_payable, b.estimated_rental,
+                b.security_deposit_amount, b.security_deposit_note, b.pricing_breakdown,
+                b.status, b.payment_status, b.customer_name, b.customer_email, b.customer_phone, b.created_at,
+                v.vendor_id AS vehicle_vendor_id
+         FROM bookings b
+         LEFT JOIN vehicles v ON v.id = b.vehicle_id
+         WHERE UPPER(b.booking_reference) = $1
+         LIMIT 1`,
         [ref]
       );
       booking = result.rows[0] || null;
@@ -2671,33 +2579,56 @@ app.get("/api/bookings/:reference", async (req, res) => {
     return res.status(404).json({ error: "Booking reference not found." });
   }
 
-  res.json({
-    booking: {
-      booking_reference: booking.booking_reference,
-      vehicle_slug: booking.vehicle_slug,
-      vehicle_name: booking.vehicle_name,
-      pickup_location: booking.pickup_location,
-      drop_location: booking.drop_location,
-      pickup_address: booking.pickup_address || null,
-      drop_address: booking.drop_address || null,
-      pickup_date: booking.pickup_date,
-      return_date: booking.return_date,
-      pickup_time: booking.pickup_time,
-      return_time: booking.return_time,
-      rental_days: booking.rental_days,
-      included_km: booking.included_km,
-      extra_km_rate: Number(booking.extra_km_rate),
-      total_rental_payable: Number(booking.total_rental_payable ?? booking.estimated_rental),
-      security_deposit_amount: booking.security_deposit_amount != null ? Number(booking.security_deposit_amount) : null,
-      security_deposit_note: booking.security_deposit_note || "To be discussed manually",
-      pricing_breakdown: booking.pricing_breakdown || null,
-      status: booking.status,
-      payment_status: booking.payment_status,
-      customer_name: booking.customer_name,
-      customer_email_masked: maskEmail(booking.customer_email),
-      customer_phone_masked: maskPhone(booking.customer_phone),
-      created_at: booking.created_at,
-    },
+  const authUser = await resolveAuthenticatedUser(req).catch(() => null);
+
+  // Unauthenticated caller -> minimal public status only (zero name, address, email, phone, or KYC)
+  if (!authUser) {
+    return res.json({
+      booking: formatBookingReferenceView(booking, "public"),
+    });
+  }
+
+  // Admin -> full booking details
+  if (authUser.role === "admin") {
+    return res.json({
+      booking: formatBookingReferenceView(booking, "admin"),
+    });
+  }
+
+  // Owning customer -> full own booking details
+  const isOwner =
+    (booking.customer_id && String(booking.customer_id) === String(authUser.id)) ||
+    (authUser.email &&
+      booking.customer_email &&
+      String(booking.customer_email).trim().toLowerCase() === String(authUser.email).trim().toLowerCase());
+  if (isOwner) {
+    return res.json({
+      booking: formatBookingReferenceView(booking, "owner"),
+    });
+  }
+
+  // Approved vendor assigned to this booking's vehicle -> fulfillment view with masked guest label
+  if (authUser.role === "vendor" && booking.vehicle_vendor_id && pool) {
+    const vRes = await pool
+      .query(`SELECT id, status FROM vendors WHERE customer_id = $1 LIMIT 1`, [authUser.id])
+      .catch(() => ({ rows: [] }));
+    const vendorRow = vRes.rows[0];
+    if (
+      vendorRow &&
+      vendorRow.status === "approved" &&
+      String(vendorRow.id) === String(booking.vehicle_vendor_id)
+    ) {
+      return res.json({
+        booking: formatBookingReferenceView(booking, "vendor", {
+          maskNameForVendor: maskCustomerNameForVendor,
+        }),
+      });
+    }
+  }
+
+  // Authenticated non-owner customer or unassigned vendor -> 403 Forbidden
+  return res.status(403).json({
+    error: "Forbidden. You do not have permission to view this booking.",
   });
 });
 
@@ -2716,31 +2647,25 @@ app.patch("/api/bookings/:id/status", requireAdmin, async (req, res) => {
     const { id } = req.params;
     const { status, payment_status } = req.body || {};
     const allowedStatuses = ["enquiry", "pending", "confirmed", "active", "completed", "cancelled"];
-    const allowedPayments = [
-      "pending_offline",
-      "pending_online",
-      "paid_cash",
-      "paid_transfer",
-      "paid_online",
-      "refund_pending",
-      "refunded",
-      "payment_failed",
-      "payment_expired",
-    ];
 
-    if (status !== undefined && !allowedStatuses.includes(status)) {
+    if (payment_status !== undefined) {
+      return res.status(400).json({
+        error:
+          "Direct payment_status updates are disabled. Record payments or refunds through the manual payment ledger endpoints.",
+        code: "PAYMENT_LEDGER_REQUIRED",
+      });
+    }
+    if (status === undefined) {
+      return res.status(400).json({ error: "Provide status to update." });
+    }
+    if (!allowedStatuses.includes(status)) {
       return res.status(400).json({ error: `Invalid status. Allowed: ${allowedStatuses.join(", ")}` });
-    }
-    if (payment_status !== undefined && !allowedPayments.includes(payment_status)) {
-      return res.status(400).json({ error: `Invalid payment_status. Allowed: ${allowedPayments.join(", ")}` });
-    }
-    if (status === undefined && payment_status === undefined) {
-      return res.status(400).json({ error: "Provide status or payment_status to update." });
     }
 
     if (pool) {
       const existing = await pool.query(
-        `SELECT id, booking_reference, status, payment_status
+        `SELECT id, booking_reference, status, customer_id, customer_email,
+                TO_CHAR(return_date, 'YYYY-MM-DD') AS return_date
          FROM bookings
          WHERE id::text = $1 OR UPPER(booking_reference) = UPPER($1)
          LIMIT 1`,
@@ -2750,7 +2675,7 @@ app.patch("/api/bookings/:id/status", requireAdmin, async (req, res) => {
         return res.status(404).json({ error: "Booking not found." });
       }
       const current = existing.rows[0];
-      if (status !== undefined && status !== current.status) {
+      if (status !== current.status) {
         const permitted = ALLOWED_BOOKING_TRANSITIONS[current.status] || [];
         if (!permitted.includes(status)) {
           return res.status(400).json({
@@ -2759,19 +2684,69 @@ app.patch("/api/bookings/:id/status", requireAdmin, async (req, res) => {
         }
       }
 
+      // Booking Handover KYC Gate (confirmed -> active requires approved KYC & valid document expiry)
+      if (current.status === "confirmed" && status === "active") {
+        const custRes = current.customer_id
+          ? await pool.query(`SELECT id, kyc_verified FROM customers WHERE id = $1 LIMIT 1`, [current.customer_id])
+          : await pool.query(`SELECT id, kyc_verified FROM customers WHERE LOWER(email) = LOWER($1) LIMIT 1`, [
+              current.customer_email || "",
+            ]);
+        const custRow = custRes.rows[0] || null;
+        const profRes = custRow
+          ? await pool.query(
+              `SELECT id, customer_type, status,
+                      TO_CHAR(dl_expiry_date, 'YYYY-MM-DD') AS dl_expiry_date,
+                      TO_CHAR(passport_expiry_date, 'YYYY-MM-DD') AS passport_expiry_date,
+                      idp_required,
+                      TO_CHAR(idp_expiry_date, 'YYYY-MM-DD') AS idp_expiry_date
+               FROM customer_kyc_profiles
+               WHERE customer_id = $1
+               LIMIT 1`,
+              [custRow.id]
+            )
+          : { rows: [] };
+        const kycProfile = profRes.rows[0] || null;
+
+        const eligibility = evaluateBookingHandoverKycEligibility({
+          bookingStatus: current.status,
+          nextStatus: status,
+          bookingReturnDate: current.return_date,
+          customerKycVerified: Boolean(custRow?.kyc_verified),
+          kycProfile,
+        });
+
+        if (!eligibility.allowed) {
+          if (kycProfile?.id) {
+            await writeKycAuditLog(pool, {
+              profileId: kycProfile.id,
+              actorId: req.adminUser.id,
+              actorRole: "admin",
+              action: "handover_blocked",
+              metadata: {
+                booking_reference: current.booking_reference,
+                reason_code: eligibility.reasonCode,
+              },
+            });
+          }
+          return res.status(409).json({
+            error: eligibility.error,
+            code: eligibility.code,
+            reason: eligibility.reasonCode,
+          });
+        }
+      }
+
       try {
         const result = await pool.query(
           `UPDATE bookings
-           SET status = COALESCE($2, status),
-               payment_status = COALESCE($3, payment_status),
-               payment_expires_at = CASE WHEN $2 = 'cancelled' OR $3 IN ('paid_online','paid_cash','paid_transfer') THEN NULL ELSE payment_expires_at END,
+           SET status = $2,
                updated_at = NOW()
            WHERE id = $1
            RETURNING *`,
-          [current.id, status ?? null, payment_status ?? null]
+          [current.id, status]
         );
         if (status === "cancelled" && result.rows[0]) {
-          notifyBookingCancelled(pool, { booking: result.rows[0] }).catch(() => {});
+          await dispatchNotificationSafely(() => notifyBookingCancelled(pool, { booking: result.rows[0] }));
         }
         return res.json({ success: true, booking: result.rows[0] });
       } catch (err) {
@@ -2789,7 +2764,7 @@ app.patch("/api/bookings/:id/status", requireAdmin, async (req, res) => {
       (b) => b.id === id || String(b.booking_reference).toUpperCase() === String(id).toUpperCase()
     );
     if (!found) return res.status(404).json({ error: "Booking not found." });
-    if (status !== undefined && status !== found.status) {
+    if (status !== found.status) {
       const permitted = ALLOWED_BOOKING_TRANSITIONS[found.status] || [];
       if (!permitted.includes(status)) {
         return res.status(400).json({
@@ -2798,7 +2773,6 @@ app.patch("/api/bookings/:id/status", requireAdmin, async (req, res) => {
       }
       found.status = status;
     }
-    if (payment_status !== undefined) found.payment_status = payment_status;
     res.json({ success: true, booking: found });
   } catch (err) {
     console.error("[PATCH /api/bookings/:id/status]", err.message);
@@ -2836,13 +2810,37 @@ app.get("/api/bookings", requireAdmin, async (req, res) => {
                 rental_days, included_km, estimated_rental, extra_km_rate,
                 base_rental, additional_charges, tax_rate_percent, tax_amount,
                 total_rental_payable, security_deposit_amount, security_deposit_note,
-                pricing_breakdown, whatsapp_message, status, payment_status, created_at
+                pricing_breakdown, whatsapp_message, status, payment_status,
+                total_paid, total_refunded,
+                GREATEST(0, total_paid - total_refunded)::numeric AS net_paid,
+                CASE WHEN status = 'cancelled' THEN 0 ELSE GREATEST(0, COALESCE(total_rental_payable, estimated_rental) - total_paid + total_refunded) END::numeric AS balance_due,
+                legacy_payment_status, payment_needs_reconciliation,
+                created_at
          FROM bookings ${whereSql} ORDER BY created_at DESC`,
         params
       );
       return res.json({ bookings: result.rows });
     }
-    res.json({ bookings: fallbackBookings });
+    const mappedFallback = fallbackBookings.map((b) => {
+      const payable = Number(b.total_rental_payable ?? b.estimated_rental ?? 0);
+      const totalPaid = Number(b.total_paid ?? 0);
+      const totalRefunded = Number(b.total_refunded ?? 0);
+      const netPaid = Math.max(0, Math.round((totalPaid - totalRefunded) * 100) / 100);
+      const balanceDue =
+        b.status === "cancelled"
+          ? 0
+          : Math.max(0, Math.round((payable - totalPaid + totalRefunded) * 100) / 100);
+      return {
+        ...b,
+        total_paid: totalPaid,
+        total_refunded: totalRefunded,
+        net_paid: netPaid,
+        balance_due: balanceDue,
+        legacy_payment_status: b.legacy_payment_status ?? null,
+        payment_needs_reconciliation: Boolean(b.payment_needs_reconciliation),
+      };
+    });
+    res.json({ bookings: mappedFallback });
   } catch (err) {
     console.error("[GET /api/bookings]", err.message);
     res.status(503).json({ error: "Unable to load bookings right now." });
@@ -3038,7 +3036,7 @@ app.patch("/api/admin/vendors/:id/status", requireAdmin, async (req, res) => {
         }
 
         await client.query("COMMIT");
-        notifyVendorStatusDecision(pool, { vendor }).catch(() => {});
+        await dispatchNotificationSafely(() => notifyVendorStatusDecision(pool, { vendor }));
         return res.json({ success: true, vendor });
       } catch (err) {
         await client.query("ROLLBACK").catch(() => {});
@@ -3127,7 +3125,7 @@ app.post("/api/admin/vendors/:id/payouts", requireAdmin, async (req, res) => {
        RETURNING *`,
       [vn.rows[0].id, amount, status, method, ref, periodStart, periodEnd, notes, req.adminUser.id, paidAt]
     );
-    notifyVendorPayoutSettled(pool, { vendor: vn.rows[0], payout: result.rows[0] }).catch(() => {});
+    await dispatchNotificationSafely(() => notifyVendorPayoutSettled(pool, { vendor: vn.rows[0], payout: result.rows[0] }));
     res.status(201).json({ success: true, payout: result.rows[0] });
   } catch (err) {
     console.error("[POST /api/admin/vendors/:id/payouts]", err.message);
@@ -3189,7 +3187,7 @@ app.post("/api/vendor/apply", requireAuth, async (req, res) => {
     );
 
     const savedVendor = result.rows[0];
-    notifyVendorApplication(pool, { vendor: savedVendor }).catch(() => {});
+    await dispatchNotificationSafely(() => notifyVendorApplication(pool, { vendor: savedVendor }));
     res.status(201).json({
       success: true,
       vendor: savedVendor,
@@ -3269,40 +3267,97 @@ app.patch("/api/vendor/profile", requireVendorRecord, async (req, res) => {
   }
 });
 
-// POST /api/vendor/uploads (Approved vendor safe image/document upload — MIME + magic bytes + 5MB limit)
+// POST /api/vendor/uploads (Approved vendor PUBLIC vehicle photograph upload ONLY — images only, magic bytes + 5MB limit)
+// Compliance documents (RC, Insurance, Permit/PUC) MUST use POST /api/vendor/vehicles/:vehicleId/documents (private encrypted storage).
 app.post("/api/vendor/uploads", requireApprovedVendor, async (req, res) => {
   try {
     const dataUrl = String(req.body?.dataUrl || "");
-    const match = dataUrl.match(/^data:(image\/jpeg|image\/png|image\/webp|application\/pdf);base64,([A-Za-z0-9+/=]+)$/);
+    const match = dataUrl.match(/^data:(image\/jpeg|image\/png|image\/webp);base64,([A-Za-z0-9+/=]+)$/);
     if (!match) {
-      return res.status(400).json({ error: "Only JPG, PNG, WEBP images or PDF documents are permitted." });
+      return res.status(400).json({
+        error:
+          "Only JPG, PNG, or WEBP vehicle photographs are permitted on public uploads. Upload RC, Insurance, or PUC/Permit documents via the private document endpoint.",
+      });
     }
     const mime = match[1];
     const buffer = Buffer.from(match[2], "base64");
-    if (buffer.length === 0 || buffer.length > 5 * 1024 * 1024) {
-      return res.status(400).json({ error: "Uploaded file must be 5 MB or smaller." });
+    if (buffer.length === 0 || buffer.length > 3 * 1024 * 1024) {
+      return res.status(400).json({ error: "Uploaded photo must be 3 MB or smaller." });
     }
 
-    // Verify magic bytes match declared MIME type
-    const isJpg = buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
-    const isPng = buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47;
-    const isWebp = buffer.slice(0, 4).toString("ascii") === "RIFF" && buffer.slice(8, 12).toString("ascii") === "WEBP";
-    const isPdf = buffer.slice(0, 4).toString("ascii") === "%PDF";
+    // Verify magic bytes match declared image MIME type
+    const isJpg = buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
+    const isPng =
+      buffer.length >= 4 &&
+      buffer[0] === 0x89 &&
+      buffer[1] === 0x50 &&
+      buffer[2] === 0x4e &&
+      buffer[3] === 0x47;
+    const isWebp =
+      buffer.length >= 12 &&
+      buffer.slice(0, 4).toString("ascii") === "RIFF" &&
+      buffer.slice(8, 12).toString("ascii") === "WEBP";
 
     const extMap = {
       "image/jpeg": { ok: isJpg, ext: "jpg" },
       "image/png": { ok: isPng, ext: "png" },
       "image/webp": { ok: isWebp, ext: "webp" },
-      "application/pdf": { ok: isPdf, ext: "pdf" },
     };
     const check = extMap[mime];
     if (!check || !check.ok) {
-      return res.status(400).json({ error: "File contents do not match the declared file type." });
+      return res.status(400).json({ error: "File contents do not match the declared image type." });
+    }
+
+    const fileName = `${crypto.randomUUID()}.${check.ext}`;
+    const publicPhotoBucket = String(process.env.VENDOR_PHOTOS_STORAGE_BUCKET || "").trim();
+    const supaUrl = String(process.env.SUPABASE_URL || "").trim().replace(/\/+$/, "");
+    const supaServiceKey = String(process.env.SUPABASE_SERVICE_ROLE_KEY || "").trim();
+
+    if (publicPhotoBucket && supaUrl && supaServiceKey) {
+      const privateKycBucket = String(process.env.KYC_STORAGE_BUCKET || "dyd-private-kyc").trim();
+      const privateVendorBucket = String(process.env.VENDOR_DOCS_STORAGE_BUCKET || privateKycBucket).trim();
+      if (
+        publicPhotoBucket === "dyd-private-kyc" ||
+        publicPhotoBucket === privateKycBucket ||
+        publicPhotoBucket === privateVendorBucket
+      ) {
+        return res.status(503).json({
+          error: "VENDOR_PHOTOS_STORAGE_BUCKET must be a dedicated public bucket separate from private KYC storage.",
+        });
+      }
+      const objectPath = `vendors/${req.vendor.id}/${fileName}`;
+      const uploadUrl = `${supaUrl}/storage/v1/object/${encodeURIComponent(publicPhotoBucket)}/${objectPath}`;
+      const supaRes = await fetch(uploadUrl, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${supaServiceKey}`,
+          apikey: supaServiceKey,
+          "Content-Type": mime,
+          "x-upsert": "false",
+        },
+        body: buffer,
+      });
+      if (!supaRes.ok) {
+        const errText = await supaRes.text().catch(() => "");
+        throw new Error(`Public vehicle photo upload failed (HTTP ${supaRes.status}): ${errText.slice(0, 140)}`);
+      }
+      const publicUrl = `${supaUrl}/storage/v1/object/public/${encodeURIComponent(publicPhotoBucket)}/${objectPath}`;
+      return res.status(201).json({
+        success: true,
+        url: publicUrl,
+        mime,
+        size: buffer.length,
+      });
+    }
+
+    if (IS_VERCEL || process.env.NODE_ENV === "production") {
+      return res.status(503).json({
+        error: "Public vehicle photo storage (VENDOR_PHOTOS_STORAGE_BUCKET) must be configured in serverless production.",
+      });
     }
 
     const vendorFolder = path.join(UPLOADS_DIR, "vendors", String(req.vendor.id));
     fs.mkdirSync(vendorFolder, { recursive: true });
-    const fileName = `${uuidv4()}.${check.ext}`;
     fs.writeFileSync(path.join(vendorFolder, fileName), buffer);
 
     res.status(201).json({
@@ -3313,7 +3368,192 @@ app.post("/api/vendor/uploads", requireApprovedVendor, async (req, res) => {
     });
   } catch (err) {
     console.error("[POST /api/vendor/uploads]", err.message);
-    res.status(503).json({ error: "Unable to process file upload." });
+    res.status(503).json({ error: "Unable to process vehicle photo upload." });
+  }
+});
+
+// POST /api/vendor/vehicles/:vehicleId/documents (Approved vendor PRIVATE encrypted RC/Insurance/Permit-PUC upload)
+app.post("/api/vendor/vehicles/:vehicleId/documents", noStoreMiddleware, requireApprovedVendor, async (req, res) => {
+  try {
+    if (!pool) return res.status(503).json({ error: "Database connection required." });
+    const vehicleId = String(req.params.vehicleId || "").trim();
+    const docType = normalizeVendorDocumentType(req.body?.document_type);
+    if (!docType) {
+      return res.status(400).json({ error: "Invalid document_type. Allowed: rc, insurance, permit (or puc)." });
+    }
+
+    // Verify authenticated vendor owns this vehicle
+    const vehRes = await pool.query(
+      `SELECT id FROM vehicles WHERE id::text = $1 AND vendor_id = $2 LIMIT 1`,
+      [vehicleId, req.vendor.id]
+    );
+    if (vehRes.rows.length === 0) {
+      return res.status(404).json({ error: "Vehicle not found in your vendor account." });
+    }
+    const ownedVehicleId = vehRes.rows[0].id;
+
+    const validated = parseAndValidateVendorDocument(req.body?.dataUrl);
+    if (!validated.ok) {
+      return res.status(400).json({ error: validated.error });
+    }
+
+    const stored = await storeEncryptedVendorDocument({
+      vendorId: req.vendor.id,
+      plaintextBuffer: validated.buffer,
+    });
+
+    const upsertRes = await pool.query(
+      `INSERT INTO vendor_vehicle_documents (
+         vehicle_id, vendor_id, document_type, storage_backend, storage_key,
+         mime_type, file_size_bytes, sha256_checksum, is_encrypted, uploaded_by
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+       ON CONFLICT (vehicle_id, document_type)
+       DO UPDATE SET
+         storage_backend = EXCLUDED.storage_backend,
+         storage_key = EXCLUDED.storage_key,
+         mime_type = EXCLUDED.mime_type,
+         file_size_bytes = EXCLUDED.file_size_bytes,
+         sha256_checksum = EXCLUDED.sha256_checksum,
+         is_encrypted = EXCLUDED.is_encrypted,
+         uploaded_by = EXCLUDED.uploaded_by,
+         uploaded_at = NOW(),
+         updated_at = NOW()
+       RETURNING id, vehicle_id, document_type, mime_type, file_size_bytes, uploaded_at, updated_at`,
+      [
+        ownedVehicleId,
+        req.vendor.id,
+        docType,
+        stored.storageBackend,
+        stored.storageKey,
+        validated.mimeType,
+        validated.fileSizeBytes,
+        validated.sha256Checksum,
+        stored.isEncrypted,
+        req.authUser.id,
+      ]
+    );
+
+    return res.status(201).json({
+      success: true,
+      document: sanitizeVendorDocForClient(upsertRes.rows[0]),
+    });
+  } catch (err) {
+    console.error("[POST /api/vendor/vehicles/:vehicleId/documents]", err.message);
+    res.status(503).json({ error: "Unable to securely store vendor document right now." });
+  }
+});
+
+// GET /api/vendor/vehicles/:vehicleId/documents (Vendor lists metadata ONLY for their own vehicle's private docs)
+app.get("/api/vendor/vehicles/:vehicleId/documents", noStoreMiddleware, requireVendorRecord, async (req, res) => {
+  try {
+    if (!pool) return res.json({ documents: [] });
+    const vehicleId = String(req.params.vehicleId || "").trim();
+    const vehRes = await pool.query(
+      `SELECT id FROM vehicles WHERE id::text = $1 AND vendor_id = $2 LIMIT 1`,
+      [vehicleId, req.vendor.id]
+    );
+    if (vehRes.rows.length === 0) {
+      return res.status(404).json({ error: "Vehicle not found in your vendor account." });
+    }
+    const docsRes = await pool.query(
+      `SELECT id, vehicle_id, document_type, mime_type, file_size_bytes, uploaded_at, updated_at
+       FROM vendor_vehicle_documents
+       WHERE vehicle_id = $1 AND vendor_id = $2
+       ORDER BY document_type ASC`,
+      [vehRes.rows[0].id, req.vendor.id]
+    );
+    res.json({ documents: docsRes.rows.map(sanitizeVendorDocForClient) });
+  } catch (err) {
+    console.error("[GET /api/vendor/vehicles/:vehicleId/documents]", err.message);
+    res.status(503).json({ error: "Unable to load vendor documents." });
+  }
+});
+
+// GET /api/vendor/documents/:documentId/view (Vendor decrypts ONLY their own compliance document)
+app.get("/api/vendor/documents/:documentId/view", noStoreMiddleware, requireVendorRecord, async (req, res) => {
+  try {
+    if (!pool) return res.status(503).json({ error: "Database connection required." });
+    const documentId = String(req.params.documentId || "").trim();
+    const docRes = await pool.query(
+      `SELECT id, vehicle_id, vendor_id, document_type, storage_backend, storage_key, mime_type, is_encrypted
+       FROM vendor_vehicle_documents
+       WHERE id::text = $1 AND vendor_id = $2
+       LIMIT 1`,
+      [documentId, req.vendor.id]
+    );
+    if (docRes.rows.length === 0) {
+      return res.status(404).json({ error: "Vendor document not found." });
+    }
+    const doc = docRes.rows[0];
+    const plaintextBuffer = await readDecryptedVendorDocument({
+      storageBackend: doc.storage_backend,
+      storageKey: doc.storage_key,
+      isEncrypted: Boolean(doc.is_encrypted),
+    });
+    res.setHeader("Content-Type", doc.mime_type || "application/octet-stream");
+    res.setHeader("Content-Disposition", `inline; filename="vendor-${doc.document_type}"`);
+    setNoStoreHeaders(res);
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.send(plaintextBuffer);
+  } catch (err) {
+    console.error("[GET /api/vendor/documents/:documentId/view]", err.message);
+    res.status(503).json({ error: "Unable to retrieve private vendor document." });
+  }
+});
+
+// GET /api/admin/vehicles/:vehicleId/documents (Admin-only metadata list for any vendor vehicle's private docs)
+app.get("/api/admin/vehicles/:vehicleId/documents", noStoreMiddleware, requireAdmin, async (req, res) => {
+  try {
+    if (!pool) return res.json({ documents: [] });
+    const vehicleId = String(req.params.vehicleId || "").trim();
+    const docsRes = await pool.query(
+      `SELECT id, vehicle_id, document_type, mime_type, file_size_bytes, uploaded_at, updated_at
+       FROM vendor_vehicle_documents
+       WHERE vehicle_id::text = $1
+       ORDER BY document_type ASC`,
+      [vehicleId]
+    );
+    res.json({ documents: docsRes.rows.map(sanitizeVendorDocForClient) });
+  } catch (err) {
+    console.error("[GET /api/admin/vehicles/:vehicleId/documents]", err.message);
+    res.status(503).json({ error: "Unable to load vehicle compliance documents." });
+  }
+});
+
+// GET /api/admin/vendor-documents/:documentId/view (Admin-only decrypted private vendor document viewer with audit log)
+app.get("/api/admin/vendor-documents/:documentId/view", noStoreMiddleware, requireAdmin, async (req, res) => {
+  try {
+    if (!pool) return res.status(503).json({ error: "Database connection required." });
+    const documentId = String(req.params.documentId || "").trim();
+    const docRes = await pool.query(
+      `SELECT id, vehicle_id, vendor_id, document_type, storage_backend, storage_key, mime_type, is_encrypted
+       FROM vendor_vehicle_documents
+       WHERE id::text = $1
+       LIMIT 1`,
+      [documentId]
+    );
+    if (docRes.rows.length === 0) {
+      return res.status(404).json({ error: "Vendor document not found." });
+    }
+    const doc = docRes.rows[0];
+    const plaintextBuffer = await readDecryptedVendorDocument({
+      storageBackend: doc.storage_backend,
+      storageKey: doc.storage_key,
+      isEncrypted: Boolean(doc.is_encrypted),
+    });
+
+    console.info(
+      `[AUDIT][admin_vendor_doc_view] admin=${req.adminUser.id} doc=${doc.id} vehicle=${doc.vehicle_id} type=${doc.document_type}`
+    );
+
+    res.setHeader("Content-Type", doc.mime_type || "application/octet-stream");
+    res.setHeader("Content-Disposition", `inline; filename="vendor-${doc.document_type}"`);
+    setNoStoreHeaders(res);
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.send(plaintextBuffer);
+  } catch (err) {
+    console.error("[GET /api/admin/vendor-documents/:documentId/view]", err.message);
+    res.status(503).json({ error: "Unable to retrieve private vendor document." });
   }
 });
 
@@ -3365,7 +3605,7 @@ app.post("/api/vendor/vehicles", requireApprovedVendor, async (req, res) => {
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, "-")
       .replace(/^-+|-+$/g, "");
-    const slug = `${baseSlug || "vendor-car"}-${uuidv4().slice(0, 6)}`;
+    const slug = `${baseSlug || "vendor-car"}-${crypto.randomUUID().slice(0, 6)}`;
 
     const imagePrimary = validateSafeUrlOrUpload(b.image_primary) || "/images/vehicles/mahindra-scorpio-n/primary.jpg";
     const imageRear = validateSafeUrlOrUpload(b.image_rear);
@@ -3604,11 +3844,15 @@ app.get("/api/vendor/bookings", requireVendorRecord, async (req, res) => {
          b.rental_days,
          b.included_km,
          COALESCE(b.total_rental_payable, b.estimated_rental)::numeric AS total_rental_payable,
+         b.total_paid,
+         b.total_refunded,
+         GREATEST(0, b.total_paid - b.total_refunded)::numeric AS net_paid,
+         CASE WHEN b.status = 'cancelled' THEN 0 ELSE GREATEST(0, COALESCE(b.total_rental_payable, b.estimated_rental) - b.total_paid + b.total_refunded) END::numeric AS balance_due,
          b.status,
          b.payment_status,
          b.created_at
        FROM bookings b
-       INNER JOIN vehicles v ON (b.vehicle_id = v.id OR b.vehicle_slug = v.slug)
+       INNER JOIN vehicles v ON b.vehicle_id = v.id
        WHERE v.vendor_id = $1
        ORDER BY b.created_at DESC`,
       [req.vendor.id]
@@ -3616,8 +3860,15 @@ app.get("/api/vendor/bookings", requireVendorRecord, async (req, res) => {
 
     const sanitized = result.rows.map((row) => {
       const gross = Number(row.total_rental_payable || 0);
-      const commission = Math.round((gross * commissionRate) / 100);
-      const vendorNet = Math.max(0, gross - commission);
+      const totalPaid = Number(row.total_paid || 0);
+      const totalRefunded = Number(row.total_refunded || 0);
+      const netPaid = Math.max(0, Math.round((totalPaid - totalRefunded) * 100) / 100);
+      const balanceDue =
+        row.status === "cancelled"
+          ? 0
+          : Math.max(0, Math.round((gross - totalPaid + totalRefunded) * 100) / 100);
+      const commission = Math.round(((gross * commissionRate) / 100) * 100) / 100;
+      const vendorNet = Math.max(0, Math.round((gross - commission) * 100) / 100);
       return {
         id: row.id,
         booking_reference: row.booking_reference,
@@ -3634,6 +3885,10 @@ app.get("/api/vendor/bookings", requireVendorRecord, async (req, res) => {
         rental_days: row.rental_days,
         included_km: row.included_km,
         total_rental_payable: gross,
+        total_paid: totalPaid,
+        total_refunded: totalRefunded,
+        net_paid: netPaid,
+        balance_due: balanceDue,
         platform_commission: row.status === "cancelled" ? 0 : commission,
         vendor_net_amount: row.status === "cancelled" ? 0 : vendorNet,
         status: row.status,
@@ -3659,9 +3914,14 @@ app.get("/api/vendor/earnings", requireVendorRecord, async (req, res) => {
         commissionRatePercent: commissionRate,
         vendorSharePercent,
         grossRentalRevenue: 0,
+        totalPaymentsRecorded: 0,
+        totalRefundsRecorded: 0,
+        netPaymentsReceived: 0,
+        outstandingCustomerBalance: 0,
         realizedRevenue: 0,
         platformCommission: 0,
         netVendorEarnings: 0,
+        realizedNetEarnings: 0,
         totalPaidOut: 0,
         pendingPayoutBalance: 0,
         completedTrips: 0,
@@ -3677,9 +3937,12 @@ app.get("/api/vendor/earnings", requireVendorRecord, async (req, res) => {
            COUNT(*) FILTER (WHERE b.status = 'completed')::int AS completed_trips,
            COUNT(*) FILTER (WHERE b.status IN ('confirmed', 'active'))::int AS active_trips,
            COALESCE(SUM(CASE WHEN b.status <> 'cancelled' THEN COALESCE(b.total_rental_payable, b.estimated_rental) ELSE 0 END), 0)::numeric AS gross_revenue,
-           COALESCE(SUM(CASE WHEN b.status = 'completed' OR b.payment_status IN ('paid_cash', 'paid_transfer') THEN CASE WHEN b.status <> 'cancelled' THEN COALESCE(b.total_rental_payable, b.estimated_rental) ELSE 0 END ELSE 0 END), 0)::numeric AS realized_revenue
+           COALESCE(SUM(b.total_paid), 0)::numeric AS total_payments_recorded,
+           COALESCE(SUM(b.total_refunded), 0)::numeric AS total_refunds_recorded,
+           COALESCE(SUM(GREATEST(0, b.total_paid - b.total_refunded)), 0)::numeric AS net_payments_received,
+           COALESCE(SUM(CASE WHEN b.status <> 'cancelled' THEN GREATEST(0, COALESCE(b.total_rental_payable, b.estimated_rental) - b.total_paid + b.total_refunded) ELSE 0 END), 0)::numeric AS outstanding_customer_balance
          FROM bookings b
-         INNER JOIN vehicles v ON (b.vehicle_id = v.id OR b.vehicle_slug = v.slug)
+         INNER JOIN vehicles v ON b.vehicle_id = v.id
          WHERE v.vendor_id = $1`,
         [req.vendor.id]
       ),
@@ -3692,9 +3955,10 @@ app.get("/api/vendor/earnings", requireVendorRecord, async (req, res) => {
            v.approval_status,
            v.is_published,
            COUNT(b.id) FILTER (WHERE b.status <> 'cancelled')::int AS trips,
-           COALESCE(SUM(CASE WHEN b.status <> 'cancelled' THEN COALESCE(b.total_rental_payable, b.estimated_rental) ELSE 0 END), 0)::numeric AS gross_revenue
+           COALESCE(SUM(CASE WHEN b.status <> 'cancelled' THEN COALESCE(b.total_rental_payable, b.estimated_rental) ELSE 0 END), 0)::numeric AS gross_revenue,
+           COALESCE(SUM(GREATEST(0, COALESCE(b.total_paid, 0) - COALESCE(b.total_refunded, 0))), 0)::numeric AS net_payments_received
          FROM vehicles v
-         LEFT JOIN bookings b ON (b.vehicle_id = v.id OR b.vehicle_slug = v.slug)
+         LEFT JOIN bookings b ON b.vehicle_id = v.id
          WHERE v.vendor_id = $1
          GROUP BY v.id
          ORDER BY gross_revenue DESC, v.created_at DESC`,
@@ -3707,20 +3971,32 @@ app.get("/api/vendor/earnings", requireVendorRecord, async (req, res) => {
     ]);
 
     const agg = aggRes.rows[0] || {};
-    const grossRentalRevenue = Number(agg.gross_revenue || 0);
-    const realizedRevenue = Number(agg.realized_revenue || 0);
-    const platformCommission = Math.round((grossRentalRevenue * commissionRate) / 100);
-    const netVendorEarnings = Math.max(0, grossRentalRevenue - platformCommission);
-    const realizedNetEarnings = Math.max(0, realizedRevenue - Math.round((realizedRevenue * commissionRate) / 100));
+    const grossRentalRevenue = Math.round(Number(agg.gross_revenue || 0) * 100) / 100;
+    const totalPaymentsRecorded = Math.round(Number(agg.total_payments_recorded || 0) * 100) / 100;
+    const totalRefundsRecorded = Math.round(Number(agg.total_refunds_recorded || 0) * 100) / 100;
+    const netPaymentsReceived = Math.round(Number(agg.net_payments_received || 0) * 100) / 100;
+    const outstandingCustomerBalance = Math.round(Number(agg.outstanding_customer_balance || 0) * 100) / 100;
 
-    const totalPaidOut = payoutsRes.rows
-      .filter((p) => p.status === "paid")
-      .reduce((sum, p) => sum + Number(p.amount || 0), 0);
-    const pendingPayoutBalance = Math.max(0, realizedNetEarnings - totalPaidOut);
+    // Commission & vendor payout metrics remain separate from customer payment ledger totals
+    const platformCommission = Math.round(((grossRentalRevenue * commissionRate) / 100) * 100) / 100;
+    const netVendorEarnings = Math.max(0, Math.round((grossRentalRevenue - platformCommission) * 100) / 100);
+    const realizedNetEarnings = Math.max(
+      0,
+      Math.round((netPaymentsReceived - (netPaymentsReceived * commissionRate) / 100) * 100) / 100
+    );
+
+    const totalPaidOut =
+      Math.round(
+        payoutsRes.rows
+          .filter((p) => p.status === "paid")
+          .reduce((sum, p) => sum + Number(p.amount || 0), 0) * 100
+      ) / 100;
+    const pendingPayoutBalance = Math.max(0, Math.round((realizedNetEarnings - totalPaidOut) * 100) / 100);
 
     const perVehicle = perVehicleRes.rows.map((v) => {
-      const gross = Number(v.gross_revenue || 0);
-      const net = Math.max(0, gross - Math.round((gross * commissionRate) / 100));
+      const gross = Math.round(Number(v.gross_revenue || 0) * 100) / 100;
+      const net = Math.max(0, Math.round((gross - (gross * commissionRate) / 100) * 100) / 100);
+      const collected = Math.round(Number(v.net_payments_received || 0) * 100) / 100;
       return {
         id: v.id,
         slug: v.slug,
@@ -3730,6 +4006,7 @@ app.get("/api/vendor/earnings", requireVendorRecord, async (req, res) => {
         is_published: v.is_published,
         trips: v.trips || 0,
         gross_revenue: gross,
+        net_payments_received: collected,
         net_earnings: net,
       };
     });
@@ -3738,7 +4015,11 @@ app.get("/api/vendor/earnings", requireVendorRecord, async (req, res) => {
       commissionRatePercent: commissionRate,
       vendorSharePercent,
       grossRentalRevenue,
-      realizedRevenue,
+      totalPaymentsRecorded,
+      totalRefundsRecorded,
+      netPaymentsReceived,
+      outstandingCustomerBalance,
+      realizedRevenue: netPaymentsReceived,
       platformCommission,
       netVendorEarnings,
       realizedNetEarnings,
@@ -3825,8 +4106,10 @@ app.get("/api/stats", requireAdmin, async (req, res) => {
              COUNT(*) FILTER (WHERE status = 'completed')::int AS completed_bookings,
              COUNT(*) FILTER (WHERE status = 'cancelled')::int AS cancelled_bookings,
              COALESCE(SUM(CASE WHEN status <> 'cancelled' THEN COALESCE(total_rental_payable, estimated_rental) ELSE 0 END), 0)::numeric AS total_revenue,
-             COALESCE(SUM(CASE WHEN status <> 'cancelled' AND payment_status IN ('paid_cash', 'paid_transfer') THEN COALESCE(total_rental_payable, estimated_rental) ELSE 0 END), 0)::numeric AS paid_revenue,
-             COALESCE(SUM(CASE WHEN status <> 'cancelled' AND payment_status = 'pending_offline' THEN COALESCE(total_rental_payable, estimated_rental) ELSE 0 END), 0)::numeric AS pending_revenue
+             COALESCE(SUM(total_paid), 0)::numeric AS total_payments_recorded,
+             COALESCE(SUM(total_refunded), 0)::numeric AS total_refunds_recorded,
+             COALESCE(SUM(GREATEST(0, total_paid - total_refunded)), 0)::numeric AS net_payments_received,
+             COALESCE(SUM(CASE WHEN status <> 'cancelled' THEN GREATEST(0, COALESCE(total_rental_payable, estimated_rental) - total_paid + total_refunded) ELSE 0 END), 0)::numeric AS outstanding_balance
            FROM bookings`
         ),
         pool.query(
@@ -3851,15 +4134,25 @@ app.get("/api/stats", requireAdmin, async (req, res) => {
       const v = vehiclesRes.rows[0] || {};
       const vn = vendorsRes.rows[0] || {};
 
+      const totalRevenue = Math.round(Number(b.total_revenue || 0) * 100) / 100;
+      const totalPaymentsRecorded = Math.round(Number(b.total_payments_recorded || 0) * 100) / 100;
+      const totalRefundsRecorded = Math.round(Number(b.total_refunds_recorded || 0) * 100) / 100;
+      const netPaymentsReceived = Math.round(Number(b.net_payments_received || 0) * 100) / 100;
+      const outstandingBalance = Math.round(Number(b.outstanding_balance || 0) * 100) / 100;
+
       return res.json({
         totalBookings: b.total_bookings || 0,
         pendingBookings: b.pending_bookings || 0,
         confirmedBookings: b.confirmed_bookings || 0,
         completedBookings: b.completed_bookings || 0,
         cancelledBookings: b.cancelled_bookings || 0,
-        totalRevenue: Number(b.total_revenue || 0),
-        paidRevenue: Number(b.paid_revenue || 0),
-        pendingRevenue: Number(b.pending_revenue || 0),
+        totalRevenue,
+        totalPaymentsRecorded,
+        totalRefundsRecorded,
+        netPaymentsReceived,
+        outstandingBalance,
+        paidRevenue: netPaymentsReceived,
+        pendingRevenue: outstandingBalance,
         totalVehicles: v.total_vehicles || 0,
         activeFleet: v.available_vehicles || 0,
         availableVehicles: v.available_vehicles || 0,
@@ -3873,10 +4166,29 @@ app.get("/api/stats", requireAdmin, async (req, res) => {
     }
 
     const validBookings = fallbackBookings.filter((b) => b.status !== "cancelled");
-    const totalRevenue = validBookings.reduce(
-      (sum, b) => sum + (Number(b.total_rental_payable ?? b.estimated_rental) || 0),
-      0
-    );
+    const totalRevenue =
+      Math.round(
+        validBookings.reduce((sum, b) => sum + (Number(b.total_rental_payable ?? b.estimated_rental) || 0), 0) * 100
+      ) / 100;
+    const totalPaymentsRecorded =
+      Math.round(fallbackBookings.reduce((sum, b) => sum + Number(b.total_paid || 0), 0) * 100) / 100;
+    const totalRefundsRecorded =
+      Math.round(fallbackBookings.reduce((sum, b) => sum + Number(b.total_refunded || 0), 0) * 100) / 100;
+    const netPaymentsReceived =
+      Math.round(
+        fallbackBookings.reduce(
+          (sum, b) => sum + Math.max(0, Number(b.total_paid || 0) - Number(b.total_refunded || 0)),
+          0
+        ) * 100
+      ) / 100;
+    const outstandingBalance =
+      Math.round(
+        validBookings.reduce((sum, b) => {
+          const payable = Number(b.total_rental_payable ?? b.estimated_rental ?? 0);
+          return sum + Math.max(0, payable - Number(b.total_paid || 0) + Number(b.total_refunded || 0));
+        }, 0) * 100
+      ) / 100;
+
     res.json({
       totalBookings: fallbackBookings.length,
       pendingBookings: fallbackBookings.filter((b) => ["enquiry", "pending"].includes(b.status)).length,
@@ -3884,8 +4196,12 @@ app.get("/api/stats", requireAdmin, async (req, res) => {
       completedBookings: fallbackBookings.filter((b) => b.status === "completed").length,
       cancelledBookings: fallbackBookings.filter((b) => b.status === "cancelled").length,
       totalRevenue,
-      paidRevenue: 0,
-      pendingRevenue: totalRevenue,
+      totalPaymentsRecorded,
+      totalRefundsRecorded,
+      netPaymentsReceived,
+      outstandingBalance,
+      paidRevenue: netPaymentsReceived,
+      pendingRevenue: outstandingBalance,
       totalVehicles: fallbackVehicles.length,
       activeFleet: fallbackVehicles.filter((v) => v.is_available).length,
       availableVehicles: fallbackVehicles.filter((v) => v.is_available).length,
@@ -3943,7 +4259,7 @@ app.post("/api/testimonials", requireAdmin, async (req, res) => {
 
   const clampedRating = Math.min(5, Math.max(1, Number(rating) || 5));
   const cleanInitials = (initials && String(initials).trim().slice(0, 4).toUpperCase()) || computeInitials(customerName);
-  const newId = uuidv4();
+  const newId = crypto.randomUUID();
   const record = {
     id: newId,
     customer_name: String(customerName).trim(),
@@ -4066,339 +4382,501 @@ app.delete("/api/testimonials/:id", requireAdmin, async (req, res) => {
 });
 
 // ============================================================================
-// PHASE 7 — RAZORPAY ONLINE PAYMENTS, REFUNDS & INTEGRATION HEALTH
+// MANUAL PAYMENT LEDGER & INTEGRATION HEALTH (Migration 009)
 // ============================================================================
 
-// GET /api/payments/config (Safe public capabilities — never exposes secrets)
-app.get("/api/payments/config", (req, res) => {
-  const rzp = getRazorpayConfig();
-  res.json({
-    razorpayEnabled: rzp.enabled,
-    keyId: rzp.enabled ? rzp.keyId : null,
-    currency: "INR",
-  });
-});
+const ALLOWED_MANUAL_ENTRY_TYPES = new Set(["payment", "refund"]);
+const ALLOWED_MANUAL_PAYMENT_METHODS = new Set(["cash", "upi", "bank_transfer", "card_offline", "other"]);
 
-// POST /api/payments/razorpay/create-order
-// Authoritatively derives amount in paise from PostgreSQL bookings.total_rental_payable.
-// Never trusts any client-supplied amount.
-app.post("/api/payments/razorpay/create-order", async (req, res) => {
-  try {
-    await releaseExpiredPendingPaymentBookings();
-    const rzp = getRazorpayConfig();
-    if (!rzp.enabled) {
-      return res.status(503).json({
-        error: "Online payment gateway is not configured yet. Please reserve offline or pay via concierge.",
-        code: "GATEWAY_NOT_CONFIGURED",
-      });
-    }
-    if (!pool) {
-      return res.status(503).json({ error: "Database connection required for online payments." });
-    }
+function getTodayIstDateString() {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Kolkata",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date());
+}
 
-    const ref = String(req.body?.bookingReference || req.body?.bookingId || "").trim();
-    const suppliedEmail = req.body?.customerEmail;
-    if (!ref) {
-      return res.status(400).json({ error: "bookingReference is required." });
-    }
+function isValidIsoDateString(raw) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(raw)) return false;
+  const [y, m, d] = raw.split("-").map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+}
 
-    const bRes = await pool.query(
-      `SELECT * FROM bookings WHERE UPPER(booking_reference) = UPPER($1) OR id::text = $1 LIMIT 1`,
-      [ref]
-    );
-    if (bRes.rows.length === 0) {
-      return res.status(404).json({ error: "Booking not found." });
-    }
-    const booking = bRes.rows[0];
-
-    const ownership = await verifyBookingPaymentOwnership(req, booking, suppliedEmail);
-    if (!ownership.authorized) {
-      return res.status(ownership.status || 403).json({ error: ownership.error });
-    }
-
-    if (booking.status === "cancelled" || booking.status === "completed") {
-      return res.status(400).json({ error: `Cannot pay for a booking with status "${booking.status}".` });
-    }
-    if (["paid_online", "paid_cash", "paid_transfer", "refunded"].includes(booking.payment_status)) {
-      return res.status(409).json({ error: "This booking has already been paid.", code: "ALREADY_PAID" });
-    }
-
-    const amountPaise = Math.round(Number(booking.total_rental_payable ?? booking.estimated_rental) * 100);
-    if (!Number.isFinite(amountPaise) || amountPaise < 100) {
-      return res.status(400).json({ error: "Booking amount is invalid for online payment." });
-    }
-
-    // Reuse an existing open Razorpay order for the same booking & amount to prevent duplicates
-    const openTx = await pool.query(
-      `SELECT * FROM payment_transactions
-       WHERE booking_id = $1 AND provider = 'razorpay' AND status = 'created' AND amount_paise = $2
-       ORDER BY created_at DESC LIMIT 1`,
-      [booking.id, amountPaise]
-    );
-    if (openTx.rows.length > 0) {
-      return res.json({
-        success: true,
-        reused: true,
-        keyId: rzp.keyId,
-        orderId: openTx.rows[0].provider_order_id,
-        amountPaise: openTx.rows[0].amount_paise,
-        currency: openTx.rows[0].currency,
-        bookingReference: booking.booking_reference,
-      });
-    }
-
-    const order = await createRazorpayOrder({
-      amountPaise,
-      receipt: booking.booking_reference,
-      notes: {
-        booking_reference: booking.booking_reference,
-        vehicle_slug: booking.vehicle_slug || "",
-      },
-    });
-
-    await pool.query(
-      `INSERT INTO payment_transactions (
-         booking_id, booking_reference, provider, provider_order_id, amount_paise, currency, status, raw_payload
-       ) VALUES ($1, $2, 'razorpay', $3, $4, 'INR', 'created', $5)`,
-      [booking.id, booking.booking_reference, order.id, amountPaise, JSON.stringify(order)]
-    );
-
-    const nextExpiry = new Date(Date.now() + PENDING_PAYMENT_HOLD_MINUTES * 60 * 1000).toISOString();
-    await pool.query(
-      `UPDATE bookings
-       SET payment_status = CASE WHEN payment_status IN ('paid_online','paid_cash','paid_transfer') THEN payment_status ELSE 'pending_online' END,
-           payment_expires_at = CASE WHEN status = 'pending' THEN $2 ELSE payment_expires_at END,
-           updated_at = NOW()
-       WHERE id = $1`,
-      [booking.id, nextExpiry]
-    );
-
-    res.status(201).json({
-      success: true,
-      keyId: rzp.keyId,
-      orderId: order.id,
-      amountPaise,
-      currency: "INR",
-      bookingReference: booking.booking_reference,
-    });
-  } catch (err) {
-    console.error("[POST /api/payments/razorpay/create-order]", err.message);
-    res.status(503).json({ error: err.message || "Unable to create Razorpay order right now." });
+function validateManualPaymentInput(body) {
+  const rawEntryType = String(body?.entryType ?? body?.entry_type ?? "payment")
+    .trim()
+    .toLowerCase();
+  if (!ALLOWED_MANUAL_ENTRY_TYPES.has(rawEntryType)) {
+    return { valid: false, error: "Invalid entry_type. Allowed: payment, refund." };
   }
-});
 
-// POST /api/payments/razorpay/verify
-// Verifies Checkout HMAC-SHA256 signature and atomically marks booking paid_online + confirmed.
-app.post("/api/payments/razorpay/verify", async (req, res) => {
+  const rawAmountInput = body?.amount;
+  let parsedAmount = NaN;
+  if (typeof rawAmountInput === "number") {
+    if (!Number.isFinite(rawAmountInput) || rawAmountInput <= 0) {
+      return { valid: false, error: "Amount must be a positive number in INR." };
+    }
+    if (Math.abs(rawAmountInput * 100 - Math.round(rawAmountInput * 100)) >= 1e-6) {
+      return { valid: false, error: "Amount may have at most two decimal places." };
+    }
+    parsedAmount = rawAmountInput;
+  } else if (typeof rawAmountInput === "string") {
+    const trimmedAmount = rawAmountInput.trim();
+    if (!/^\d+(\.\d{1,2})?$/.test(trimmedAmount)) {
+      return {
+        valid: false,
+        error: "Amount must be a positive decimal in INR with at most two decimal places.",
+      };
+    }
+    parsedAmount = Number(trimmedAmount);
+    if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
+      return { valid: false, error: "Amount must be a positive number in INR." };
+    }
+  } else {
+    return { valid: false, error: "Amount must be a positive number or decimal string in INR." };
+  }
+
+  const normalizedAmount = Math.round(parsedAmount * 100) / 100;
+  if (normalizedAmount < 0.01 || normalizedAmount > 100000000) {
+    return { valid: false, error: "Amount must be between ₹0.01 and ₹10,00,00,000." };
+  }
+
+  const rawMethod = String(body?.paymentMethod ?? body?.payment_method ?? "")
+    .trim()
+    .toLowerCase();
+  if (!ALLOWED_MANUAL_PAYMENT_METHODS.has(rawMethod)) {
+    return {
+      valid: false,
+      error: "Invalid payment_method. Allowed: cash, upi, bank_transfer, card_offline, other.",
+    };
+  }
+
+  const rawDate = body?.paymentDate ?? body?.payment_date;
+  const paymentDate =
+    rawDate === undefined || rawDate === null || String(rawDate).trim() === ""
+      ? getTodayIstDateString()
+      : String(rawDate).trim();
+  if (!isValidIsoDateString(paymentDate)) {
+    return { valid: false, error: "Invalid payment_date. Use YYYY-MM-DD format." };
+  }
+
+  const rawRef = body?.referenceNumber ?? body?.reference_number;
+  let referenceNumber = null;
+  if (rawRef !== undefined && rawRef !== null) {
+    if (typeof rawRef !== "string") {
+      return { valid: false, error: "reference_number must be a string." };
+    }
+    const trimmedRef = rawRef.trim();
+    referenceNumber = trimmedRef === "" ? null : trimmedRef.slice(0, 120);
+  }
+
+  const rawNotes = body?.notes;
+  let notes = null;
+  if (rawNotes !== undefined && rawNotes !== null) {
+    if (typeof rawNotes !== "string") {
+      return { valid: false, error: "notes must be a string." };
+    }
+    const trimmedNotes = rawNotes.trim();
+    notes = trimmedNotes === "" ? null : trimmedNotes.slice(0, 1000);
+  }
+
+  return {
+    valid: true,
+    data: {
+      entryType: rawEntryType,
+      amount: normalizedAmount,
+      paymentMethod: rawMethod,
+      paymentDate,
+      referenceNumber,
+      notes,
+    },
+  };
+}
+
+function deriveBookingPaymentStatus({ totalPaid, totalRefunded, payable }) {
+  const paidPaise = Math.round(Number(totalPaid || 0) * 100);
+  const refundedPaise = Math.round(Number(totalRefunded || 0) * 100);
+  const payablePaise = Math.round(Number(payable || 0) * 100);
+  const netPaidPaise = paidPaise - refundedPaise;
+
+  if (paidPaise === 0 && refundedPaise === 0) return "pending";
+  if (paidPaise > 0 && refundedPaise === paidPaise) return "refunded";
+  if (netPaidPaise > 0 && netPaidPaise < payablePaise) return "partially_paid";
+  return "paid";
+}
+
+function formatBookingPaymentSummary(bookingRow, { includeReconciliation = false } = {}) {
+  const payable = Number(bookingRow.total_rental_payable ?? bookingRow.estimated_rental ?? 0);
+  const totalPaid = Number(bookingRow.total_paid ?? 0);
+  const totalRefunded = Number(bookingRow.total_refunded ?? 0);
+  const netPaid = Math.max(0, Math.round((totalPaid - totalRefunded) * 100) / 100);
+  const balanceDue =
+    bookingRow.status === "cancelled"
+      ? 0
+      : Math.max(0, Math.round((payable - netPaid) * 100) / 100);
+
+  const summary = {
+    booking_id: bookingRow.id,
+    booking_reference: bookingRow.booking_reference,
+    booking_status: bookingRow.status,
+    payment_status: bookingRow.payment_status,
+    total_rental_payable: payable,
+    total_paid: totalPaid,
+    total_refunded: totalRefunded,
+    net_paid: netPaid,
+    balance_due: balanceDue,
+  };
+  if (includeReconciliation) {
+    summary.legacy_payment_status = bookingRow.legacy_payment_status ?? null;
+    summary.payment_needs_reconciliation = Boolean(bookingRow.payment_needs_reconciliation);
+  }
+  return summary;
+}
+
+/**
+ * Shared transactional manual-payment ledger writer (Migration 009).
+ * Uses a single checked-out PostgreSQL client:
+ *   BEGIN -> SELECT ... FOR UPDATE OF b -> verify ownership -> validate refund bounds ->
+ *   INSERT immutable ledger entry -> recalculate totals & derived payment_status ->
+ *   UPDATE bookings (payment cache columns only; never bookings.status) -> COMMIT.
+ */
+async function recordManualBookingPayment({
+  bookingIdOrRef,
+  actorCustomerId,
+  actorRole,
+  vendorId = null,
+  payload,
+}) {
+  if (!pool) {
+    return { ok: false, status: 503, error: "Database connection required for manual payment ledger." };
+  }
+  if (!actorCustomerId || !["vendor", "admin"].includes(actorRole)) {
+    return { ok: false, status: 403, error: "Invalid payment actor credentials." };
+  }
+
+  const validation = validateManualPaymentInput(payload);
+  if (!validation.valid) {
+    return { ok: false, status: 400, error: validation.error };
+  }
+  const { entryType, amount, paymentMethod, paymentDate, referenceNumber, notes } = validation.data;
+
+  const client = await pool.connect();
   try {
-    if (!pool) {
-      return res.status(503).json({ error: "Database connection required for payment verification." });
-    }
-    const {
-      bookingReference,
-      customerEmail,
-      razorpay_order_id: orderId,
-      razorpay_payment_id: paymentId,
-      razorpay_signature: signature,
-    } = req.body || {};
+    await client.query("BEGIN");
 
-    if (!bookingReference || !orderId || !paymentId || !signature) {
-      return res.status(400).json({ error: "bookingReference, razorpay_order_id, razorpay_payment_id, and razorpay_signature are required." });
-    }
-
-    const bRes = await pool.query(
-      `SELECT * FROM bookings WHERE UPPER(booking_reference) = UPPER($1) LIMIT 1`,
-      [String(bookingReference).trim()]
+    const bookingRes = await client.query(
+      `SELECT b.id, b.booking_reference, b.vehicle_id, b.status, b.payment_status,
+              b.estimated_rental, b.total_rental_payable,
+              b.total_paid, b.total_refunded,
+              b.legacy_payment_status, b.payment_needs_reconciliation,
+              v.vendor_id AS vehicle_vendor_id
+       FROM bookings b
+       LEFT JOIN vehicles v ON v.id = b.vehicle_id
+       WHERE b.id::text = $1 OR UPPER(b.booking_reference) = UPPER($1)
+       LIMIT 1
+       FOR UPDATE OF b`,
+      [String(bookingIdOrRef || "").trim()]
     );
-    if (bRes.rows.length === 0) {
-      return res.status(404).json({ error: "Booking not found." });
-    }
-    const booking = bRes.rows[0];
 
-    const ownership = await verifyBookingPaymentOwnership(req, booking, customerEmail);
-    if (!ownership.authorized) {
-      return res.status(ownership.status || 403).json({ error: ownership.error });
+    if (bookingRes.rows.length === 0) {
+      await client.query("ROLLBACK");
+      return { ok: false, status: 404, error: "Booking not found." };
     }
 
-    // Constant-time HMAC-SHA256 verification
-    const sigOk = verifyCheckoutSignature({ orderId, paymentId, signature });
-    if (!sigOk) {
-      return res.status(400).json({ error: "Invalid payment signature. Payment verification failed.", code: "INVALID_SIGNATURE" });
-    }
+    const booking = bookingRes.rows[0];
 
-    const client = await pool.connect();
-    let updatedBooking = null;
-    let amountPaise = 0;
-    let alreadyCaptured = false;
-    try {
-      await client.query("BEGIN");
-      const txRes = await client.query(
-        `SELECT * FROM payment_transactions WHERE provider_order_id = $1 AND booking_id = $2 FOR UPDATE`,
-        [orderId, booking.id]
-      );
-      if (txRes.rows.length === 0) {
+    if (actorRole === "vendor") {
+      const ownsVehicle =
+        Boolean(booking.vehicle_id) &&
+        Boolean(booking.vehicle_vendor_id) &&
+        Boolean(vendorId) &&
+        String(booking.vehicle_vendor_id) === String(vendorId);
+      if (!ownsVehicle) {
         await client.query("ROLLBACK");
-        return res.status(404).json({ error: "Payment order does not match this booking." });
+        return {
+          ok: false,
+          status: 403,
+          error: "You are only authorized to record payments for bookings belonging to your own vehicles.",
+        };
       }
-      const tx = txRes.rows[0];
-      amountPaise = Number(tx.amount_paise);
-
-      if (tx.status === "captured") {
-        alreadyCaptured = true;
-        await client.query("COMMIT");
-        return res.json({ success: true, alreadyCaptured: true, booking });
-      }
-
-      await client.query(
-        `UPDATE payment_transactions
-         SET provider_payment_id = $2,
-             status = 'captured',
-             updated_at = NOW()
-         WHERE id = $1`,
-        [tx.id, paymentId]
-      );
-
-      const bUpd = await client.query(
-        `UPDATE bookings
-         SET status = CASE WHEN status IN ('enquiry','pending') THEN 'confirmed' ELSE status END,
-             payment_status = 'paid_online',
-             payment_expires_at = NULL,
-             updated_at = NOW()
-         WHERE id = $1
-         RETURNING *`,
-        [booking.id]
-      );
-      updatedBooking = bUpd.rows[0];
-      await client.query("COMMIT");
-    } catch (txErr) {
-      await client.query("ROLLBACK").catch(() => {});
-      if (txErr.code === "23505") {
-        return res.status(409).json({ error: "This payment ID has already been recorded." });
-      }
-      throw txErr;
-    } finally {
-      client.release();
     }
 
-    if (!alreadyCaptured && updatedBooking) {
-      notifyOnlinePaymentCaptured(pool, { booking: updatedBooking, paymentId, amountPaise }).catch(() => {});
-    }
-
-    res.json({
-      success: true,
-      booking: updatedBooking,
-      message: "Online payment verified and booking confirmed.",
-    });
-  } catch (err) {
-    console.error("[POST /api/payments/razorpay/verify]", err.message);
-    res.status(503).json({ error: "Unable to verify payment right now." });
-  }
-});
-
-// POST /api/admin/bookings/:id/refund (Admin-only Razorpay refund initiation with duplicate & state guards)
-app.post("/api/admin/bookings/:id/refund", requireAdmin, async (req, res) => {
-  try {
-    if (!pool) return res.status(503).json({ error: "Database connection required." });
-    const bookingIdOrRef = req.params.id;
-    const reason = String(req.body?.reason || "Admin-initiated refund").trim().slice(0, 300);
-
-    const bRes = await pool.query(
-      `SELECT * FROM bookings WHERE id::text = $1 OR UPPER(booking_reference) = UPPER($1) LIMIT 1`,
-      [bookingIdOrRef]
-    );
-    if (bRes.rows.length === 0) {
-      return res.status(404).json({ error: "Booking not found." });
-    }
-    const booking = bRes.rows[0];
-
-    const txRes = await pool.query(
-      `SELECT * FROM payment_transactions
-       WHERE booking_id = $1 AND provider = 'razorpay'
-       ORDER BY created_at DESC LIMIT 1`,
+    const totalsBeforeRes = await client.query(
+      `SELECT
+         COALESCE(SUM(CASE WHEN entry_type = 'payment' THEN amount ELSE 0 END), 0)::numeric AS total_paid,
+         COALESCE(SUM(CASE WHEN entry_type = 'refund' THEN amount ELSE 0 END), 0)::numeric AS total_refunded
+       FROM booking_payment_records
+       WHERE booking_id = $1`,
       [booking.id]
     );
-    if (txRes.rows.length === 0) {
-      return res.status(400).json({ error: "No online Razorpay payment transaction exists for this booking." });
-    }
-    const tx = txRes.rows[0];
 
-    if (tx.status === "refund_pending" || tx.status === "refunded") {
-      return res.status(409).json({ error: `Refund is already in "${tx.status}" state.`, code: "DUPLICATE_REFUND" });
-    }
-    if (tx.status !== "captured" || !tx.provider_payment_id) {
-      return res.status(400).json({ error: `Cannot refund a transaction in "${tx.status}" state.` });
-    }
+    const currentPaidPaise = Math.round(Number(totalsBeforeRes.rows[0]?.total_paid || 0) * 100);
+    const currentRefundedPaise = Math.round(Number(totalsBeforeRes.rows[0]?.total_refunded || 0) * 100);
+    const entryAmountPaise = Math.round(amount * 100);
 
-    const rzp = getRazorpayConfig();
-    if (!rzp.enabled) {
-      return res.status(503).json({
-        error: "Razorpay credentials are not configured on the server. Refund cannot be sent to gateway.",
-        code: "GATEWAY_NOT_CONFIGURED",
-      });
+    if (entryType === "refund" && currentRefundedPaise + entryAmountPaise > currentPaidPaise) {
+      await client.query("ROLLBACK");
+      const maxRefundable = Math.max(0, (currentPaidPaise - currentRefundedPaise) / 100);
+      return {
+        ok: false,
+        status: 400,
+        code: "REFUND_EXCEEDS_PAID",
+        error: `Refund amount exceeds cumulative recorded payments. Maximum refundable amount is ₹${maxRefundable.toFixed(2)}.`,
+      };
     }
 
-    const refundAmountPaise =
-      req.body?.amountPaise !== undefined ? Math.round(Number(req.body.amountPaise)) : Number(tx.amount_paise);
-    if (!Number.isFinite(refundAmountPaise) || refundAmountPaise < 100 || refundAmountPaise > Number(tx.amount_paise)) {
-      return res.status(400).json({ error: "Refund amount must be between ₹1 and the captured payment amount." });
-    }
+    const insertRes = await client.query(
+      `INSERT INTO booking_payment_records (
+         booking_id, entry_type, amount, payment_method, payment_date,
+         reference_number, notes, recorded_by, recorded_by_role
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+       RETURNING id, booking_id, entry_type, amount, payment_method, payment_date,
+                 reference_number, notes, recorded_by, recorded_by_role, created_at`,
+      [
+        booking.id,
+        entryType,
+        amount.toFixed(2),
+        paymentMethod,
+        paymentDate,
+        referenceNumber,
+        notes,
+        actorCustomerId,
+        actorRole,
+      ]
+    );
 
-    const refundResp = await createRazorpayRefund({
-      paymentId: tx.provider_payment_id,
-      amountPaise: refundAmountPaise,
-      notes: { booking_reference: booking.booking_reference, reason },
+    const totalsAfterRes = await client.query(
+      `SELECT
+         COALESCE(SUM(CASE WHEN entry_type = 'payment' THEN amount ELSE 0 END), 0)::numeric AS total_paid,
+         COALESCE(SUM(CASE WHEN entry_type = 'refund' THEN amount ELSE 0 END), 0)::numeric AS total_refunded
+       FROM booking_payment_records
+       WHERE booking_id = $1`,
+      [booking.id]
+    );
+
+    const nextTotalPaid = Number(totalsAfterRes.rows[0]?.total_paid || 0);
+    const nextTotalRefunded = Number(totalsAfterRes.rows[0]?.total_refunded || 0);
+    const payable = Number(booking.total_rental_payable ?? booking.estimated_rental ?? 0);
+    const nextPaymentStatus = deriveBookingPaymentStatus({
+      totalPaid: nextTotalPaid,
+      totalRefunded: nextTotalRefunded,
+      payable,
     });
 
-    // Track refund initiation separately from gateway-verified completion
-    const gatewayConfirmed = refundResp.status === "processed";
-    const nextTxStatus = gatewayConfirmed ? "refunded" : "refund_pending";
-    const nextBookingPaymentStatus = gatewayConfirmed ? "refunded" : "refund_pending";
-
-    await pool.query(
-      `UPDATE payment_transactions
-       SET provider_refund_id = $2,
-           refund_amount_paise = $3,
-           status = $4,
-           raw_payload = $5,
-           updated_at = NOW()
-       WHERE id = $1`,
-      [tx.id, refundResp.id, refundAmountPaise, nextTxStatus, JSON.stringify(refundResp)]
-    );
-
-    const bUpd = await pool.query(
+    const updatedBookingRes = await client.query(
       `UPDATE bookings
-       SET payment_status = $2, updated_at = NOW()
+       SET total_paid = $2,
+           total_refunded = $3,
+           payment_status = $4,
+           updated_at = NOW()
        WHERE id = $1
-       RETURNING *`,
-      [booking.id, nextBookingPaymentStatus]
+       RETURNING id, booking_reference, status, payment_status,
+                 estimated_rental, total_rental_payable,
+                 total_paid, total_refunded,
+                 legacy_payment_status, payment_needs_reconciliation, updated_at`,
+      [booking.id, nextTotalPaid.toFixed(2), nextTotalRefunded.toFixed(2), nextPaymentStatus]
     );
 
-    notifyRefundUpdate(pool, {
-      booking: bUpd.rows[0] || booking,
-      status: nextTxStatus,
-      refundId: refundResp.id,
-      amountPaise: refundAmountPaise,
-    }).catch(() => {});
+    await client.query("COMMIT");
+
+    return {
+      ok: true,
+      status: 201,
+      entry: insertRes.rows[0],
+      booking: updatedBookingRes.rows[0],
+      summary: formatBookingPaymentSummary(updatedBookingRes.rows[0], {
+        includeReconciliation: actorRole === "admin",
+      }),
+    };
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+// GET /api/vendor/bookings/:id/payments (Vendor read-only ledger for own vehicle's booking)
+app.get("/api/vendor/bookings/:id/payments", requireVendorRecord, async (req, res) => {
+  try {
+    if (!pool) return res.status(503).json({ error: "Database connection required." });
+    const bookingIdOrRef = String(req.params.id || "").trim();
+
+    const bookingRes = await pool.query(
+      `SELECT b.id, b.booking_reference, b.status, b.payment_status,
+              b.estimated_rental, b.total_rental_payable,
+              b.total_paid, b.total_refunded
+       FROM bookings b
+       INNER JOIN vehicles v ON v.id = b.vehicle_id
+       WHERE (b.id::text = $1 OR UPPER(b.booking_reference) = UPPER($1))
+         AND v.vendor_id = $2
+       LIMIT 1`,
+      [bookingIdOrRef, req.vendor.id]
+    );
+    if (bookingRes.rows.length === 0) {
+      return res.status(404).json({ error: "Booking not found for your fleet." });
+    }
+    const booking = bookingRes.rows[0];
+
+    const recordsRes = await pool.query(
+      `SELECT r.id, r.booking_id, r.entry_type, r.amount, r.payment_method, r.payment_date,
+              r.reference_number, r.notes, r.recorded_by_role, r.created_at,
+              c.full_name AS recorded_by_name
+       FROM booking_payment_records r
+       LEFT JOIN customers c ON c.id = r.recorded_by
+       WHERE r.booking_id = $1
+       ORDER BY r.payment_date DESC, r.created_at DESC`,
+      [booking.id]
+    );
 
     res.json({
-      success: true,
-      refundId: refundResp.id,
-      status: nextTxStatus,
-      booking: bUpd.rows[0],
-      message: gatewayConfirmed
-        ? "Refund confirmed by Razorpay."
-        : "Refund initiated with Razorpay. Status will move to 'refunded' upon webhook confirmation.",
+      summary: formatBookingPaymentSummary(booking),
+      records: recordsRes.rows,
     });
   } catch (err) {
-    console.error("[POST /api/admin/bookings/:id/refund]", err.message);
-    res.status(503).json({ error: err.message || "Unable to initiate refund." });
+    console.error("[GET /api/vendor/bookings/:id/payments]", err.message);
+    res.status(503).json({ error: "Unable to load payment records right now." });
   }
 });
 
-// GET /api/admin/integrations/status (Admin-only integration health + recent payment & notification logs — zero secrets)
+// POST /api/vendor/bookings/:id/payments (Approved vendor records manual payment/refund for own vehicle)
+app.post("/api/vendor/bookings/:id/payments", requireApprovedVendor, async (req, res) => {
+  try {
+    const result = await recordManualBookingPayment({
+      bookingIdOrRef: req.params.id,
+      actorCustomerId: req.authUser.id,
+      actorRole: "vendor",
+      vendorId: req.vendor.id,
+      payload: req.body || {},
+    });
+    if (!result.ok) {
+      return res.status(result.status).json({ error: result.error, code: result.code });
+    }
+    res.status(201).json({
+      success: true,
+      entry: result.entry,
+      summary: result.summary,
+    });
+  } catch (err) {
+    console.error("[POST /api/vendor/bookings/:id/payments]", err.message);
+    res.status(503).json({ error: "Unable to record payment entry right now." });
+  }
+});
+
+// GET /api/admin/bookings/:id/payments (Admin read-only ledger & reconciliation info for any booking)
+app.get("/api/admin/bookings/:id/payments", requireAdmin, async (req, res) => {
+  try {
+    if (!pool) return res.status(503).json({ error: "Database connection required." });
+    const bookingIdOrRef = String(req.params.id || "").trim();
+
+    const bookingRes = await pool.query(
+      `SELECT id, booking_reference, status, payment_status,
+              estimated_rental, total_rental_payable,
+              total_paid, total_refunded,
+              legacy_payment_status, payment_needs_reconciliation
+       FROM bookings
+       WHERE id::text = $1 OR UPPER(booking_reference) = UPPER($1)
+       LIMIT 1`,
+      [bookingIdOrRef]
+    );
+    if (bookingRes.rows.length === 0) {
+      return res.status(404).json({ error: "Booking not found." });
+    }
+    const booking = bookingRes.rows[0];
+
+    const recordsRes = await pool.query(
+      `SELECT r.id, r.booking_id, r.entry_type, r.amount, r.payment_method, r.payment_date,
+              r.reference_number, r.notes, r.recorded_by, r.recorded_by_role, r.created_at,
+              c.full_name AS recorded_by_name, c.email AS recorded_by_email
+       FROM booking_payment_records r
+       LEFT JOIN customers c ON c.id = r.recorded_by
+       WHERE r.booking_id = $1
+       ORDER BY r.payment_date DESC, r.created_at DESC`,
+      [booking.id]
+    );
+
+    res.json({
+      summary: formatBookingPaymentSummary(booking, { includeReconciliation: true }),
+      records: recordsRes.rows,
+    });
+  } catch (err) {
+    console.error("[GET /api/admin/bookings/:id/payments]", err.message);
+    res.status(503).json({ error: "Unable to load payment records right now." });
+  }
+});
+
+// POST /api/admin/bookings/:id/payments (Admin records manual payment/refund for any booking)
+app.post("/api/admin/bookings/:id/payments", requireAdmin, async (req, res) => {
+  try {
+    const result = await recordManualBookingPayment({
+      bookingIdOrRef: req.params.id,
+      actorCustomerId: req.adminUser.id,
+      actorRole: "admin",
+      vendorId: null,
+      payload: req.body || {},
+    });
+    if (!result.ok) {
+      return res.status(result.status).json({ error: result.error, code: result.code });
+    }
+    res.status(201).json({
+      success: true,
+      entry: result.entry,
+      summary: result.summary,
+    });
+  } catch (err) {
+    console.error("[POST /api/admin/bookings/:id/payments]", err.message);
+    res.status(503).json({ error: "Unable to record payment entry right now." });
+  }
+});
+
+// GET /api/auth/my-bookings/:reference/payments (Customer strictly read-only payment status & history)
+app.get("/api/auth/my-bookings/:reference/payments", requireAuth, async (req, res) => {
+  try {
+    if (!pool) return res.status(503).json({ error: "Database connection required." });
+    const ref = String(req.params.reference || "").trim().toUpperCase();
+    if (!ref) {
+      return res.status(400).json({ error: "Booking reference is required." });
+    }
+
+    const bookingRes = await pool.query(
+      `SELECT id, booking_reference, status, payment_status,
+              estimated_rental, total_rental_payable,
+              total_paid, total_refunded
+       FROM bookings
+       WHERE UPPER(booking_reference) = $1
+         AND (customer_id = $2 OR LOWER(customer_email) = LOWER($3))
+       LIMIT 1`,
+      [ref, req.authUser.id, req.authUser.email]
+    );
+    if (bookingRes.rows.length === 0) {
+      return res.status(404).json({ error: "Booking not found in your account." });
+    }
+    const booking = bookingRes.rows[0];
+
+    const recordsRes = await pool.query(
+      `SELECT id, entry_type, amount, payment_method, payment_date,
+              reference_number, recorded_by_role, created_at
+       FROM booking_payment_records
+       WHERE booking_id = $1
+       ORDER BY payment_date DESC, created_at DESC`,
+      [booking.id]
+    );
+
+    res.json({
+      summary: formatBookingPaymentSummary(booking),
+      records: recordsRes.rows,
+    });
+  } catch (err) {
+    console.error("[GET /api/auth/my-bookings/:reference/payments]", err.message);
+    res.status(503).json({ error: "Unable to load your payment history right now." });
+  }
+});
+
+// GET /api/admin/integrations/status (Admin-only integration health + recent manual payments & notification logs)
 app.get("/api/admin/integrations/status", requireAdmin, async (req, res) => {
   try {
-    const rzp = getRazorpayConfig();
     const email = getEmailConfig();
     const wa = getWhatsAppConfig();
 
@@ -4409,9 +4887,11 @@ app.get("/api/admin/integrations/status", requireAdmin, async (req, res) => {
     if (pool) {
       const [payRes, notifRes, payoutRes] = await Promise.all([
         pool.query(
-          `SELECT id, booking_reference, provider, provider_order_id, provider_payment_id, provider_refund_id,
-                  amount_paise, refund_amount_paise, status, payment_method, failure_reason, created_at, updated_at
-           FROM payment_transactions ORDER BY created_at DESC LIMIT 20`
+          `SELECT r.id, b.booking_reference, r.entry_type, r.amount, r.payment_method,
+                  r.payment_date, r.reference_number, r.recorded_by_role, r.created_at
+           FROM booking_payment_records r
+           INNER JOIN bookings b ON b.id = r.booking_id
+           ORDER BY r.created_at DESC LIMIT 20`
         ),
         pool.query(
           `SELECT id, channel, event_type, recipient, reference_id, status, provider_message_id, error_message, created_at
@@ -4432,9 +4912,9 @@ app.get("/api/admin/integrations/status", requireAdmin, async (req, res) => {
 
     res.json({
       integrations: {
-        razorpay: {
-          configured: rzp.enabled,
-          webhookSecretConfigured: rzp.hasWebhookSecret,
+        manualPaymentLedger: {
+          enabled: true,
+          mode: "direct_offline_to_owner",
         },
         email: {
           provider: email.provider,
@@ -4446,6 +4926,7 @@ app.get("/api/admin/integrations/status", requireAdmin, async (req, res) => {
           bookingTemplateConfigured: wa.hasBookingTemplate,
           waMeFallbackActive: true,
         },
+        digilocker: getDigiLockerReadiness(),
       },
       recentPayments,
       recentNotifications,
@@ -4454,6 +4935,740 @@ app.get("/api/admin/integrations/status", requireAdmin, async (req, res) => {
   } catch (err) {
     console.error("[GET /api/admin/integrations/status]", err.message);
     res.status(503).json({ error: "Unable to load integration status." });
+  }
+});
+
+// ============================================================================
+// CUSTOMER & ADMIN KYC VERIFICATION ROUTES (Migration 007 + 010)
+// Private encrypted document storage; zero public URLs; strict ownership & RBAC.
+// ============================================================================
+
+function sanitizeKycProfileForClient(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    customer_id: row.customer_id,
+    customer_type: row.customer_type,
+    status: row.status,
+    full_legal_name: row.full_legal_name || "",
+    date_of_birth: row.date_of_birth ? String(row.date_of_birth).slice(0, 10) : "",
+    mobile_number: row.mobile_number || "",
+    residential_address: row.residential_address || "",
+    nationality: row.nationality || "India",
+    identity_method: row.identity_method || null,
+    identity_last4: row.identity_last4 || null,
+    digilocker_verified: Boolean(row.digilocker_verified),
+    digilocker_verified_at: row.digilocker_verified_at || null,
+    digilocker_consent_id: row.digilocker_consent_id || null,
+    dl_number_last4: row.dl_number_last4 || null,
+    dl_issuing_authority: row.dl_issuing_authority || "",
+    dl_issue_date: row.dl_issue_date ? String(row.dl_issue_date).slice(0, 10) : "",
+    dl_expiry_date: row.dl_expiry_date ? String(row.dl_expiry_date).slice(0, 10) : "",
+    dl_verified_via: row.dl_verified_via || null,
+    passport_number_last4: row.passport_number_last4 || null,
+    passport_country: row.passport_country || "",
+    passport_expiry_date: row.passport_expiry_date ? String(row.passport_expiry_date).slice(0, 10) : "",
+    idp_required: Boolean(row.idp_required),
+    idp_number_last4: row.idp_number_last4 || null,
+    idp_expiry_date: row.idp_expiry_date ? String(row.idp_expiry_date).slice(0, 10) : "",
+    review_notes: row.review_notes || null,
+    rejection_reason: row.rejection_reason || null,
+    reviewed_at: row.reviewed_at || null,
+    submitted_at: row.submitted_at || null,
+    created_at: row.created_at,
+    updated_at: row.updated_at,
+  };
+}
+
+function sanitizeKycDocForClient(row) {
+  return {
+    id: row.id,
+    document_type: row.document_type,
+    mime_type: row.mime_type,
+    file_size_bytes: Number(row.file_size_bytes || 0),
+    verification_source: row.verification_source,
+    uploaded_at: row.uploaded_at,
+  };
+}
+
+async function writeKycAuditLog(db, { profileId, actorId, actorRole, action, metadata = {} }) {
+  try {
+    await db.query(
+      `INSERT INTO kyc_audit_logs (kyc_profile_id, profile_ref, actor_id, actor_role, action, metadata)
+       VALUES ($1, $1, $2, $3, $4, $5::jsonb)`,
+      [profileId, actorId || null, actorRole, action, JSON.stringify(metadata)]
+    );
+  } catch (err) {
+    console.warn("[kyc_audit_logs]", err.message);
+  }
+}
+
+// GET /api/kyc/me (Authenticated customer's own KYC profile & document metadata only)
+app.get("/api/kyc/me", requireAuth, async (req, res) => {
+  try {
+    if (!pool) return res.status(503).json({ error: "Database connection required." });
+    const profileRes = await pool.query(
+      `SELECT * FROM customer_kyc_profiles WHERE customer_id = $1 LIMIT 1`,
+      [req.authUser.id]
+    );
+    const profile = profileRes.rows[0] || null;
+    let documents = [];
+    if (profile) {
+      const docsRes = await pool.query(
+        `SELECT id, document_type, mime_type, file_size_bytes, verification_source, uploaded_at
+         FROM customer_kyc_documents
+         WHERE kyc_profile_id = $1 AND customer_id = $2
+         ORDER BY uploaded_at DESC`,
+        [profile.id, req.authUser.id]
+      );
+      documents = docsRes.rows.map(sanitizeKycDocForClient);
+    }
+    res.json({
+      kycVerified: Boolean(req.authUser.kycVerified),
+      profile: sanitizeKycProfileForClient(profile),
+      documents,
+      digilocker: getDigiLockerReadiness(),
+    });
+  } catch (err) {
+    console.error("[GET /api/kyc/me]", err.message);
+    res.status(503).json({ error: "Unable to load KYC status right now." });
+  }
+});
+
+// PUT /api/kyc/profile (Customer creates/updates own draft or rejected KYC profile)
+app.put("/api/kyc/profile", requireAuth, async (req, res) => {
+  try {
+    if (!pool) return res.status(503).json({ error: "Database connection required." });
+    const b = req.body || {};
+    const customerType = b.customer_type === "international" ? "international" : "indian";
+    const fullLegalName = String(b.full_legal_name || "").trim().slice(0, 120) || null;
+    const dateOfBirth = b.date_of_birth && /^\d{4}-\d{2}-\d{2}$/.test(String(b.date_of_birth)) ? String(b.date_of_birth) : null;
+    const mobileNumber = String(b.mobile_number || "").trim().slice(0, 20) || null;
+    const residentialAddress = String(b.residential_address || "").trim().slice(0, 500) || null;
+    const nationality = String(b.nationality || (customerType === "indian" ? "India" : "")).trim().slice(0, 60) || "India";
+
+    // Minimize sensitive identifiers: keep last 4 + keyed HMAC hash only (never plaintext)
+    const identityLast4 = b.identity_number ? extractLast4(b.identity_number) : b.identity_last4 ? extractLast4(b.identity_last4) : null;
+    const dlLast4 = b.dl_number ? extractLast4(b.dl_number) : b.dl_number_last4 ? extractLast4(b.dl_number_last4) : null;
+    const dlHash = b.dl_number ? hashSensitiveIdentifier(b.dl_number) : null;
+    const dlIssuingAuthority = String(b.dl_issuing_authority || "").trim().slice(0, 120) || null;
+    const dlIssueDate = b.dl_issue_date && /^\d{4}-\d{2}-\d{2}$/.test(String(b.dl_issue_date)) ? String(b.dl_issue_date) : null;
+    const dlExpiryDate = b.dl_expiry_date && /^\d{4}-\d{2}-\d{2}$/.test(String(b.dl_expiry_date)) ? String(b.dl_expiry_date) : null;
+
+    if (dlIssueDate && dlExpiryDate && dlExpiryDate < dlIssueDate) {
+      return res.status(400).json({ error: "Driving licence expiry date must be on or after the issue date." });
+    }
+
+    const passportLast4 = b.passport_number ? extractLast4(b.passport_number) : b.passport_number_last4 ? extractLast4(b.passport_number_last4) : null;
+    const passportCountry = String(b.passport_country || "").trim().slice(0, 60) || null;
+    const passportExpiryDate =
+      b.passport_expiry_date && /^\d{4}-\d{2}-\d{2}$/.test(String(b.passport_expiry_date))
+        ? String(b.passport_expiry_date)
+        : null;
+    const idpRequired = customerType === "international" ? Boolean(b.idp_required) : false;
+    const idpLast4 = b.idp_number ? extractLast4(b.idp_number) : b.idp_number_last4 ? extractLast4(b.idp_number_last4) : null;
+    const idpExpiryDate =
+      b.idp_expiry_date && /^\d{4}-\d{2}-\d{2}$/.test(String(b.idp_expiry_date))
+        ? String(b.idp_expiry_date)
+        : null;
+
+    const existingRes = await pool.query(
+      `SELECT * FROM customer_kyc_profiles WHERE customer_id = $1 LIMIT 1`,
+      [req.authUser.id]
+    );
+    const existing = existingRes.rows[0] || null;
+    if (existing && ["pending_review", "approved"].includes(existing.status)) {
+      return res.status(409).json({
+        error:
+          existing.status === "approved"
+            ? "Your KYC profile is already verified and locked."
+            : "Your KYC submission is currently under admin review and cannot be edited.",
+      });
+    }
+
+    let saved;
+    if (!existing) {
+      const ins = await pool.query(
+        `INSERT INTO customer_kyc_profiles (
+           customer_id, customer_type, status, full_legal_name, date_of_birth,
+           mobile_number, residential_address, nationality,
+           identity_method, identity_last4,
+           dl_number_last4, dl_number_hash, dl_issuing_authority, dl_issue_date, dl_expiry_date, dl_verified_via,
+           passport_number_last4, passport_country, passport_expiry_date,
+           idp_required, idp_number_last4, idp_expiry_date
+         ) VALUES (
+           $1, $2, 'draft', $3, $4,
+           $5, $6, $7,
+           $8, $9,
+           $10, $11, $12, $13, $14, 'manual_upload',
+           $15, $16, $17,
+           $18, $19, $20
+         )
+         RETURNING *`,
+        [
+          req.authUser.id,
+          customerType,
+          fullLegalName,
+          dateOfBirth,
+          mobileNumber,
+          residentialAddress,
+          nationality,
+          customerType === "international" ? "passport" : "manual_review",
+          identityLast4,
+          dlLast4,
+          dlHash,
+          dlIssuingAuthority,
+          dlIssueDate,
+          dlExpiryDate,
+          passportLast4,
+          passportCountry,
+          passportExpiryDate,
+          idpRequired,
+          idpLast4,
+          idpExpiryDate,
+        ]
+      );
+      saved = ins.rows[0];
+      await writeKycAuditLog(pool, {
+        profileId: saved.id,
+        actorId: req.authUser.id,
+        actorRole: "customer",
+        action: "profile_created",
+        metadata: { customer_type: customerType },
+      });
+    } else {
+      const upd = await pool.query(
+        `UPDATE customer_kyc_profiles
+         SET customer_type = $2,
+             status = 'draft',
+             full_legal_name = $3,
+             date_of_birth = $4,
+             mobile_number = $5,
+             residential_address = $6,
+             nationality = $7,
+             identity_method = $8,
+             identity_last4 = COALESCE($9, identity_last4),
+             dl_number_last4 = COALESCE($10, dl_number_last4),
+             dl_number_hash = COALESCE($11, dl_number_hash),
+             dl_issuing_authority = $12,
+             dl_issue_date = $13,
+             dl_expiry_date = $14,
+             dl_verified_via = 'manual_upload',
+             passport_number_last4 = COALESCE($15, passport_number_last4),
+             passport_country = $16,
+             passport_expiry_date = $17,
+             idp_required = $18,
+             idp_number_last4 = COALESCE($19, idp_number_last4),
+             idp_expiry_date = $20
+         WHERE id = $1 AND customer_id = $21
+         RETURNING *`,
+        [
+          existing.id,
+          customerType,
+          fullLegalName,
+          dateOfBirth,
+          mobileNumber,
+          residentialAddress,
+          nationality,
+          customerType === "international" ? "passport" : "manual_review",
+          identityLast4,
+          dlLast4,
+          dlHash,
+          dlIssuingAuthority,
+          dlIssueDate,
+          dlExpiryDate,
+          passportLast4,
+          passportCountry,
+          passportExpiryDate,
+          idpRequired,
+          idpLast4,
+          idpExpiryDate,
+          req.authUser.id,
+        ]
+      );
+      saved = upd.rows[0];
+      await writeKycAuditLog(pool, {
+        profileId: saved.id,
+        actorId: req.authUser.id,
+        actorRole: "customer",
+        action: "profile_updated",
+        metadata: { customer_type: customerType },
+      });
+    }
+
+    res.json({ success: true, profile: sanitizeKycProfileForClient(saved) });
+  } catch (err) {
+    console.error("[PUT /api/kyc/profile]", err.message);
+    if (err.code === "23514") {
+      return res.status(400).json({ error: "Please check your date of birth, licence dates, and required fields." });
+    }
+    res.status(503).json({ error: "Unable to save KYC profile right now." });
+  }
+});
+
+// POST /api/kyc/documents (Customer uploads encrypted private KYC document; zero public URLs)
+app.post("/api/kyc/documents", requireAuth, async (req, res) => {
+  try {
+    if (!pool) return res.status(503).json({ error: "Database connection required." });
+    const documentType = String(req.body?.document_type || "").trim();
+    if (!ALLOWED_KYC_DOCUMENT_TYPES.has(documentType)) {
+      return res.status(400).json({ error: "Invalid KYC document type." });
+    }
+
+    const parsed = parseAndValidateKycUpload(req.body?.dataUrl);
+    if (!parsed.ok) {
+      return res.status(400).json({ error: parsed.error });
+    }
+
+    // Ensure customer has an editable KYC profile (auto-create draft if needed)
+    let profileRes = await pool.query(
+      `SELECT * FROM customer_kyc_profiles WHERE customer_id = $1 LIMIT 1`,
+      [req.authUser.id]
+    );
+    let profile = profileRes.rows[0] || null;
+    if (profile && ["pending_review", "approved"].includes(profile.status)) {
+      return res.status(409).json({
+        error: "Documents cannot be uploaded while your KYC is under review or already verified.",
+      });
+    }
+    if (!profile) {
+      const insProf = await pool.query(
+        `INSERT INTO customer_kyc_profiles (customer_id, customer_type, status, full_legal_name, mobile_number)
+         VALUES ($1, 'indian', 'draft', $2, $3)
+         RETURNING *`,
+        [req.authUser.id, req.authUser.fullName || null, req.authUser.phone || null]
+      );
+      profile = insProf.rows[0];
+    }
+
+    const stored = await storeEncryptedKycDocument({
+      customerId: req.authUser.id,
+      plaintextBuffer: parsed.buffer,
+    });
+
+    const docRes = await pool.query(
+      `INSERT INTO customer_kyc_documents (
+         kyc_profile_id, customer_id, document_type, storage_backend,
+         storage_key, mime_type, file_size_bytes, sha256_checksum,
+         is_encrypted, verification_source
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'customer_upload')
+       RETURNING id, document_type, mime_type, file_size_bytes, verification_source, uploaded_at`,
+      [
+        profile.id,
+        req.authUser.id,
+        documentType,
+        stored.storageBackend,
+        stored.storageKey,
+        parsed.mimeType,
+        parsed.fileSizeBytes,
+        parsed.sha256Checksum,
+        stored.isEncrypted,
+      ]
+    );
+
+    await writeKycAuditLog(pool, {
+      profileId: profile.id,
+      actorId: req.authUser.id,
+      actorRole: "customer",
+      action: "document_uploaded",
+      metadata: { document_type: documentType, mime_type: parsed.mimeType },
+    });
+
+    res.status(201).json({
+      success: true,
+      document: sanitizeKycDocForClient(docRes.rows[0]),
+    });
+  } catch (err) {
+    console.error("[POST /api/kyc/documents]", err.message);
+    if (err.code === "23514" && String(err.message || "").includes("document_type")) {
+      return res.status(400).json({
+        error: "Database migration 010_kyc_document_types.sql is required before uploading Aadhaar or PAN documents.",
+      });
+    }
+    res.status(503).json({ error: "Unable to upload KYC document securely right now." });
+  }
+});
+
+// POST /api/kyc/submit (Customer submits completed KYC profile + required docs for Admin review)
+app.post("/api/kyc/submit", requireAuth, async (req, res) => {
+  try {
+    if (!pool) return res.status(503).json({ error: "Database connection required." });
+    const profileRes = await pool.query(
+      `SELECT * FROM customer_kyc_profiles WHERE customer_id = $1 LIMIT 1`,
+      [req.authUser.id]
+    );
+    const profile = profileRes.rows[0];
+    if (!profile) {
+      return res.status(400).json({ error: "Please save your KYC personal details before submitting." });
+    }
+    if (profile.status === "approved") {
+      return res.status(409).json({ error: "Your KYC is already verified." });
+    }
+    if (profile.status === "pending_review") {
+      return res.status(409).json({ error: "Your KYC is already submitted and awaiting admin review." });
+    }
+
+    if (
+      !profile.full_legal_name ||
+      profile.full_legal_name.trim().length < 2 ||
+      !profile.date_of_birth ||
+      !profile.mobile_number ||
+      profile.mobile_number.trim().length < 8 ||
+      !profile.residential_address ||
+      profile.residential_address.trim().length < 5
+    ) {
+      return res.status(400).json({
+        error: "Full legal name, date of birth, mobile number, and residential address are required before submitting.",
+      });
+    }
+
+    const docsRes = await pool.query(
+      `SELECT DISTINCT document_type FROM customer_kyc_documents WHERE kyc_profile_id = $1 AND customer_id = $2`,
+      [profile.id, req.authUser.id]
+    );
+    const uploadedTypes = new Set(docsRes.rows.map((r) => r.document_type));
+
+    if (profile.customer_type === "indian") {
+      if (!uploadedTypes.has("indian_dl_front")) {
+        return res.status(400).json({ error: "Please upload your Driving Licence (Front) before submitting." });
+      }
+      if (!uploadedTypes.has("aadhaar_front") && !uploadedTypes.has("pan_card")) {
+        return res.status(400).json({ error: "Please upload either your Aadhaar Card (Front) or PAN Card before submitting." });
+      }
+    } else {
+      if (!uploadedTypes.has("passport_front")) {
+        return res.status(400).json({ error: "International customers must upload their Passport (Front) before submitting." });
+      }
+      if (!uploadedTypes.has("foreign_dl") && !uploadedTypes.has("idp_document")) {
+        return res.status(400).json({
+          error: "International customers must upload their Foreign Driving Licence or International Driving Permit.",
+        });
+      }
+    }
+
+    const upd = await pool.query(
+      `UPDATE customer_kyc_profiles
+       SET status = 'pending_review',
+           submitted_at = NOW(),
+           rejection_reason = NULL
+       WHERE id = $1 AND customer_id = $2
+       RETURNING *`,
+      [profile.id, req.authUser.id]
+    );
+
+    await writeKycAuditLog(pool, {
+      profileId: profile.id,
+      actorId: req.authUser.id,
+      actorRole: "customer",
+      action: "submitted",
+      metadata: { customer_type: profile.customer_type, doc_count: uploadedTypes.size },
+    });
+
+    res.json({
+      success: true,
+      profile: sanitizeKycProfileForClient(upd.rows[0]),
+      message: "KYC submitted successfully. Our admin team will review and verify your documents shortly.",
+    });
+  } catch (err) {
+    console.error("[POST /api/kyc/submit]", err.message);
+    res.status(503).json({ error: "Unable to submit KYC right now." });
+  }
+});
+
+// POST /api/kyc/digilocker/start (Fail-closed until official DigiLocker specs & credentials are configured)
+app.post("/api/kyc/digilocker/start", noStoreMiddleware, requireAuth, async (req, res) => {
+  try {
+    setNoStoreHeaders(res);
+
+    // Per-user rate limit keyed strictly on server-verified session user ID (never client input)
+    const rate = digilockerStartLimiter.check(`user:${req.authUser.id}`);
+    if (!rate.allowed) {
+      res.setHeader("Retry-After", String(rate.retryAfterSec));
+      return res.status(429).json({
+        error: "Too many DigiLocker verification attempts. Please wait a few minutes and try again.",
+        code: "RATE_LIMITED",
+      });
+    }
+
+    // Check readiness FIRST (fail closed before any booking DB lookup while disabled)
+    const readiness = getDigiLockerReadiness();
+    if (!readiness.configured || !readiness.callbackEnabled) {
+      return res.status(503).json({
+        error: readiness.message,
+        code: "DIGILOCKER_UNAVAILABLE",
+        digilocker: {
+          configured: false,
+          status: "unavailable",
+          callbackEnabled: false,
+          message: readiness.message,
+        },
+      });
+    }
+
+    const bookingRef = req.body?.booking_reference ? String(req.body.booking_reference).trim() : null;
+    if (bookingRef) {
+      const ownership = await verifyCustomerBookingOwnership(pool, {
+        customerId: req.authUser.id,
+        customerEmail: req.authUser.email,
+        bookingReference: bookingRef,
+      });
+      if (!ownership.ok) {
+        return res.status(ownership.status).json({ error: ownership.error, code: ownership.code });
+      }
+    }
+
+    // Fail closed until official approved endpoint specifications are wired
+    return res.status(503).json({
+      error: "Official DigiLocker authorization flow is pending official endpoint specification.",
+      code: "DIGILOCKER_UNAVAILABLE",
+    });
+  } catch (err) {
+    console.error("[POST /api/kyc/digilocker/start]", err.message);
+    res.status(503).json({ error: "Unable to initiate DigiLocker verification right now." });
+  }
+});
+
+// GET /api/kyc/digilocker/callback (Disabled / fail-closed until official DigiLocker specs & credentials are supplied)
+app.get("/api/kyc/digilocker/callback", noStoreMiddleware, (req, res, next) => {
+  const ip = String(req.ip || req.socket?.remoteAddress || "unknown");
+  const rate = digilockerCallbackLimiter.check(`ip:${ip}`);
+  if (!rate.allowed) {
+    res.setHeader("Retry-After", String(rate.retryAfterSec));
+    return res.status(429).json({
+      error: "Too many callback requests. Please wait before trying again.",
+      code: "RATE_LIMITED",
+    });
+  }
+  return next();
+}, requireAuth, async (req, res) => {
+  setNoStoreHeaders(res);
+  const readiness = getDigiLockerReadiness();
+  const check = validateCallbackPreconditions({
+    query: req.query || {},
+    authenticatedUser: req.authUser,
+    readiness,
+  });
+  return res.status(check.ok ? 503 : check.status).json({
+    error: check.ok
+      ? "Official DigiLocker callback is disabled until official endpoint specifications are supplied."
+      : check.error,
+    code: check.ok ? "DIGILOCKER_UNAVAILABLE" : check.code,
+  });
+});
+
+// GET /api/admin/kyc (Admin-only KYC review queue)
+app.get("/api/admin/kyc", requireAdmin, async (req, res) => {
+  try {
+    const digilockerReadiness = getDigiLockerReadiness();
+    if (!pool) return res.json({ submissions: [], digilockerReadiness });
+    const statusFilter = String(req.query.status || "all").trim();
+    const params = [];
+    let whereSql = "";
+    if (statusFilter && statusFilter !== "all") {
+      params.push(statusFilter);
+      whereSql = "WHERE p.status = $1";
+    }
+    const result = await pool.query(
+      `SELECT p.*,
+              c.full_name AS account_name,
+              c.email AS account_email,
+              c.phone AS account_phone,
+              c.kyc_verified AS customer_kyc_verified,
+              (SELECT COUNT(*)::int FROM customer_kyc_documents d WHERE d.kyc_profile_id = p.id) AS document_count
+       FROM customer_kyc_profiles p
+       JOIN customers c ON c.id = p.customer_id
+       ${whereSql}
+       ORDER BY
+         CASE p.status WHEN 'pending_review' THEN 0 WHEN 'reverification_required' THEN 1 ELSE 2 END,
+         p.updated_at DESC`,
+      params
+    );
+    res.json({
+      submissions: result.rows.map((r) => ({
+        ...sanitizeKycProfileForClient(r),
+        account_name: r.account_name,
+        account_email: r.account_email,
+        account_phone: r.account_phone,
+        customer_kyc_verified: Boolean(r.customer_kyc_verified),
+        document_count: Number(r.document_count || 0),
+      })),
+      digilockerReadiness,
+    });
+  } catch (err) {
+    console.error("[GET /api/admin/kyc]", err.message);
+    res.status(503).json({ error: "Unable to load KYC submissions." });
+  }
+});
+
+// GET /api/admin/kyc/:profileId (Admin-only KYC detail with documents & audit log)
+app.get("/api/admin/kyc/:profileId", requireAdmin, async (req, res) => {
+  try {
+    if (!pool) return res.status(503).json({ error: "Database connection required." });
+    const profileId = String(req.params.profileId || "").trim();
+    const profRes = await pool.query(
+      `SELECT p.*, c.full_name AS account_name, c.email AS account_email, c.phone AS account_phone, c.kyc_verified AS customer_kyc_verified
+       FROM customer_kyc_profiles p
+       JOIN customers c ON c.id = p.customer_id
+       WHERE p.id::text = $1
+       LIMIT 1`,
+      [profileId]
+    );
+    if (profRes.rows.length === 0) {
+      return res.status(404).json({ error: "KYC profile not found." });
+    }
+    const row = profRes.rows[0];
+    const [docsRes, logsRes] = await Promise.all([
+      pool.query(
+        `SELECT id, document_type, mime_type, file_size_bytes, verification_source, uploaded_at
+         FROM customer_kyc_documents
+         WHERE kyc_profile_id = $1
+         ORDER BY uploaded_at DESC`,
+        [row.id]
+      ),
+      pool.query(
+        `SELECT id, actor_role, action, metadata, created_at
+         FROM kyc_audit_logs
+         WHERE kyc_profile_id = $1 OR profile_ref = $1
+         ORDER BY created_at DESC
+         LIMIT 30`,
+        [row.id]
+      ),
+    ]);
+    res.json({
+      profile: {
+        ...sanitizeKycProfileForClient(row),
+        account_name: row.account_name,
+        account_email: row.account_email,
+        account_phone: row.account_phone,
+        customer_kyc_verified: Boolean(row.customer_kyc_verified),
+      },
+      documents: docsRes.rows.map(sanitizeKycDocForClient),
+      auditLogs: logsRes.rows,
+    });
+  } catch (err) {
+    console.error("[GET /api/admin/kyc/:profileId]", err.message);
+    res.status(503).json({ error: "Unable to load KYC details." });
+  }
+});
+
+// GET /api/admin/kyc/documents/:documentId/view (Admin-only decrypted private document stream)
+app.get("/api/admin/kyc/documents/:documentId/view", requireAdmin, async (req, res) => {
+  try {
+    if (!pool) return res.status(503).json({ error: "Database connection required." });
+    const documentId = String(req.params.documentId || "").trim();
+    const docRes = await pool.query(
+      `SELECT id, kyc_profile_id, document_type, storage_backend, storage_key, mime_type, is_encrypted
+       FROM customer_kyc_documents
+       WHERE id::text = $1
+       LIMIT 1`,
+      [documentId]
+    );
+    if (docRes.rows.length === 0) {
+      return res.status(404).json({ error: "KYC document not found." });
+    }
+    const doc = docRes.rows[0];
+    const plaintext = await readDecryptedKycDocument({
+      storageBackend: doc.storage_backend,
+      storageKey: doc.storage_key,
+      isEncrypted: doc.is_encrypted,
+    });
+
+    await writeKycAuditLog(pool, {
+      profileId: doc.kyc_profile_id,
+      actorId: req.adminUser.id,
+      actorRole: "admin",
+      action: "document_viewed",
+      metadata: { document_id: doc.id, document_type: doc.document_type },
+    });
+
+    res.setHeader("Content-Type", doc.mime_type);
+    res.setHeader("Content-Disposition", "inline");
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, private");
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    return res.send(plaintext);
+  } catch (err) {
+    console.error("[GET /api/admin/kyc/documents/:documentId/view]", err.message);
+    res.status(503).json({ error: "Unable to retrieve private KYC document." });
+  }
+});
+
+// PATCH /api/admin/kyc/:profileId/review (Admin-only transactional approve / reject / reverification)
+app.patch("/api/admin/kyc/:profileId/review", requireAdmin, async (req, res) => {
+  try {
+    if (!pool) return res.status(503).json({ error: "Database connection required." });
+    const profileId = String(req.params.profileId || "").trim();
+    const decision = String(req.body?.decision || "").trim();
+    const reviewNotes = req.body?.review_notes ? String(req.body.review_notes).trim().slice(0, 500) : null;
+    const rejectionReason = req.body?.rejection_reason ? String(req.body.rejection_reason).trim().slice(0, 500) : null;
+
+    if (!["approved", "rejected", "reverification_required"].includes(decision)) {
+      return res.status(400).json({ error: "decision must be 'approved', 'rejected', or 'reverification_required'." });
+    }
+    if ((decision === "rejected" || decision === "reverification_required") && !rejectionReason) {
+      return res.status(400).json({ error: "Please provide a clear reason when rejecting or requesting re-verification." });
+    }
+
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const profRes = await client.query(
+        `SELECT * FROM customer_kyc_profiles WHERE id::text = $1 LIMIT 1 FOR UPDATE`,
+        [profileId]
+      );
+      if (profRes.rows.length === 0) {
+        await client.query("ROLLBACK");
+        return res.status(404).json({ error: "KYC profile not found." });
+      }
+      const existing = profRes.rows[0];
+      const nextVerified = decision === "approved";
+      const nextRejectionReason = decision === "approved" ? null : rejectionReason;
+
+      const updProf = await client.query(
+        `UPDATE customer_kyc_profiles
+         SET status = $2::varchar(30),
+             review_notes = COALESCE($3::text, review_notes),
+             rejection_reason = $4::text,
+             reviewed_by = $5::uuid,
+             reviewed_at = NOW()
+         WHERE id = $1::uuid
+         RETURNING *`,
+        [existing.id, decision, reviewNotes, nextRejectionReason, req.adminUser.id]
+      );
+
+      await client.query(
+        `UPDATE customers SET kyc_verified = $2, updated_at = NOW() WHERE id = $1`,
+        [existing.customer_id, nextVerified]
+      );
+
+      const auditAction =
+        decision === "approved"
+          ? "approved"
+          : decision === "rejected"
+            ? "rejected"
+            : "reverification_requested";
+      await writeKycAuditLog(client, {
+        profileId: existing.id,
+        actorId: req.adminUser.id,
+        actorRole: "admin",
+        action: auditAction,
+        metadata: { decision, has_reason: Boolean(rejectionReason) },
+      });
+
+      await client.query("COMMIT");
+      return res.json({
+        success: true,
+        profile: sanitizeKycProfileForClient(updProf.rows[0]),
+        kycVerified: nextVerified,
+      });
+    } catch (err) {
+      await client.query("ROLLBACK").catch(() => {});
+      throw err;
+    } finally {
+      client.release();
+    }
+  } catch (err) {
+    console.error("[PATCH /api/admin/kyc/:profileId/review]", err.message);
+    res.status(503).json({ error: "Unable to record KYC review decision right now." });
   }
 });
 
@@ -4473,9 +5688,11 @@ app.use((err, req, res, next) => {
   res.status(500).json({ error: "Internal server error" });
 });
 
-app.listen(PORT, () => {
-  console.log(`[DYD] Server running on http://localhost:${PORT}`);
-  console.log(`[DYD] Environment: ${process.env.NODE_ENV || "development"}`);
-});
+if (!IS_VERCEL && !process.env.DYD_NO_LISTEN) {
+  app.listen(PORT, () => {
+    console.log(`[DYD] Server running on http://localhost:${PORT}`);
+    console.log(`[DYD] Environment: ${process.env.NODE_ENV || "development"}`);
+  });
+}
 
 export default app;

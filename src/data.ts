@@ -605,48 +605,8 @@ export type Offer = {
   category?: string;
 };
 
-export const offers: Offer[] = [
-  {
-    code: "NAWABI15",
-    title: "Nawabi Luxury Special",
-    discount: "15% OFF",
-    description: "Experience royal travel with 15% discount on our flagship Luxury Sedans (Audi A6 Matrix & BMW 520d) for 2+ days rentals.",
-    validity: "Valid till 31 Dec 2026",
-    minDays: 2,
-    badge: "Most Popular",
-    category: "Luxury",
-  },
-  {
-    code: "AIRPORT10",
-    title: "Airport Concierge Special",
-    discount: "10% OFF",
-    description: "Complimentary VIP curbside delivery at Chaudhary Charan Singh International Airport (Amausi) with 10% off your booking.",
-    validity: "All year round",
-    minDays: 1,
-    badge: "Airport Special",
-    category: "All",
-  },
-  {
-    code: "WEEKEND20",
-    title: "Weekend Expressway Escape",
-    discount: "20% OFF",
-    description: "Rent any of our 7-seater SUVs (Scorpio N, XUV700, Carens) for a 3-day weekend road trip across UP.",
-    validity: "Friday to Monday",
-    minDays: 3,
-    badge: "Family & SUV",
-    category: "SUV & Family",
-  },
-  {
-    code: "WEDDINGLKO",
-    title: "Awadh Royal Wedding Package",
-    discount: "₹5,000 FLAT OFF",
-    description: "Chauffeur-driven luxury bridal car convoy package with floral decoration concierge and priority dispatch.",
-    validity: "Wedding Season 2026",
-    minDays: 1,
-    badge: "Weddings",
-    category: "Luxury",
-  },
-];
+// Promotional offers are intentionally empty until backed by real server-side validation.
+export const offers: Offer[] = [];
 
 
 export type Testimonial = {

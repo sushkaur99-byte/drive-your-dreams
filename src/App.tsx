@@ -1,11 +1,12 @@
 import { Route, Routes, useLocation } from "react-router-dom";
-import { useCallback, useEffect, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useState } from "react";
 import { AnimatePresence, MotionConfig, motion } from "motion/react";
 import { FloatingWhatsApp, Footer, Header } from "./components";
 import type { Vehicle } from "./data";
 import { useAuth } from "./auth";
+import { IS_FRONTEND_PREVIEW_MODE } from "./previewMode";
 import { FAST_EASE } from "./motion";
-import { WorkspaceDialog, type PlatformDialogMode } from "./workspaces";
+import type { PlatformDialogMode } from "./workspaces";
 import {
   AboutPage,
   ContactPage,
@@ -16,11 +17,41 @@ import {
   ServicesPage,
   VehicleDetailsPage,
 } from "./pages";
-import {
-  CustomerDashboard,
-  AdminDashboard,
-  VendorDashboard,
-} from "./dashboards";
+
+const WorkspaceDialog = lazy(() =>
+  import("./workspaces").then((m) => ({ default: m.WorkspaceDialog }))
+);
+const CustomerDashboard = lazy(() =>
+  import("./dashboards").then((m) => ({ default: m.CustomerDashboard }))
+);
+const AdminDashboard = lazy(() =>
+  import("./AdminDashboard").then((m) => ({ default: m.AdminDashboard }))
+);
+const VendorDashboard = lazy(() =>
+  import("./VendorDashboard").then((m) => ({ default: m.VendorDashboard }))
+);
+
+function PortalSuspenseFallback() {
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      style={{
+        minHeight: "60vh",
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+        background: "var(--bg-obsidian, #0b0a09)",
+        color: "var(--text-muted, #b8b0a4)",
+        fontSize: "0.92rem",
+        letterSpacing: "0.08em",
+        textTransform: "uppercase",
+      }}
+    >
+      Loading portal…
+    </div>
+  );
+}
 
 function scrollToHashTarget(hash: string) {
   if (!hash) return false;
@@ -65,7 +96,7 @@ export default function App() {
 
   // Automatic welcome authentication popup on fresh unauthenticated visit
   useEffect(() => {
-    if (authLoading || user || isDashboardRoute) return;
+    if (IS_FRONTEND_PREVIEW_MODE || authLoading || user || isDashboardRoute) return;
     try {
       if (sessionStorage.getItem(WELCOME_DISMISSED_KEY) === "true") return;
     } catch {
@@ -129,36 +160,56 @@ export default function App() {
                 <Route
                   path="/dashboard"
                   element={
-                    <CustomerDashboard
-                      onOpenBooking={() => openDialog("booking")}
-                      onOpenLogin={() => openDialog("login")}
-                    />
+                    <Suspense fallback={<PortalSuspenseFallback />}>
+                      <CustomerDashboard
+                        onOpenBooking={() => openDialog("booking")}
+                        onOpenLogin={() => openDialog("login")}
+                      />
+                    </Suspense>
                   }
                 />
                 <Route
                   path="/customer/dashboard"
                   element={
-                    <CustomerDashboard
-                      onOpenBooking={() => openDialog("booking")}
-                      onOpenLogin={() => openDialog("login")}
-                    />
+                    <Suspense fallback={<PortalSuspenseFallback />}>
+                      <CustomerDashboard
+                        onOpenBooking={() => openDialog("booking")}
+                        onOpenLogin={() => openDialog("login")}
+                      />
+                    </Suspense>
                   }
                 />
                 <Route
                   path="/admin"
-                  element={<AdminDashboard onOpenLogin={() => openDialog("login")} />}
+                  element={
+                    <Suspense fallback={<PortalSuspenseFallback />}>
+                      <AdminDashboard onOpenLogin={() => openDialog("login")} />
+                    </Suspense>
+                  }
                 />
                 <Route
                   path="/admin/dashboard"
-                  element={<AdminDashboard onOpenLogin={() => openDialog("login")} />}
+                  element={
+                    <Suspense fallback={<PortalSuspenseFallback />}>
+                      <AdminDashboard onOpenLogin={() => openDialog("login")} />
+                    </Suspense>
+                  }
                 />
                 <Route
                   path="/vendor"
-                  element={<VendorDashboard onOpenLogin={() => openDialog("login")} />}
+                  element={
+                    <Suspense fallback={<PortalSuspenseFallback />}>
+                      <VendorDashboard onOpenLogin={() => openDialog("login")} />
+                    </Suspense>
+                  }
                 />
                 <Route
                   path="/vendor/dashboard"
-                  element={<VendorDashboard onOpenLogin={() => openDialog("login")} />}
+                  element={
+                    <Suspense fallback={<PortalSuspenseFallback />}>
+                      <VendorDashboard onOpenLogin={() => openDialog("login")} />
+                    </Suspense>
+                  }
                 />
 
                 <Route path="*" element={<NotFoundPage />} />
@@ -170,12 +221,14 @@ export default function App() {
         <FloatingWhatsApp />
         <AnimatePresence>
           {dialog && (
-            <WorkspaceDialog
-              key={`${dialog.mode}-${dialog.vehicle?.slug ?? "default"}`}
-              mode={dialog.mode}
-              onClose={closeDialog}
-              vehicle={dialog.vehicle}
-            />
+            <Suspense fallback={null}>
+              <WorkspaceDialog
+                key={`${dialog.mode}-${dialog.vehicle?.slug ?? "default"}`}
+                mode={dialog.mode}
+                onClose={closeDialog}
+                vehicle={dialog.vehicle}
+              />
+            </Suspense>
           )}
         </AnimatePresence>
       </div>

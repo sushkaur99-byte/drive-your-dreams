@@ -21,7 +21,6 @@ import {
   isDoorstepLocation,
 } from "./components";
 import { useAuth } from "./auth";
-import { fetchPaymentCapabilities, launchRazorpayBookingPayment } from "./razorpay";
 import { EditorialCarousel } from "./EditorialCarousel";
 import { HeroServicesWidget } from "./HeroServicesWidget";
 import {
@@ -315,10 +314,11 @@ export function HomePage({
   const shouldReduceMotion = useReducedMotion();
 
   return (
-    <>
-      {/* Hero Section: Midnight navy Nawabi backdrop + left typography + right illustration slideshow */}
+    <div className="home-page">
+      {/* Hero Section: Deep Navy & Electric Cobalt Cinema Composition */}
       <section className="home-hero">
         <div aria-hidden="true" className="home-hero-jali" />
+        <div aria-hidden="true" className="home-hero-glow" />
         <div className="home-hero-grid">
           <StaggerGroup className="home-hero-content" delayChildren={0} immediate stagger={0.05}>
             <StaggerItem distance={10} duration={0.34}>
@@ -341,7 +341,7 @@ export function HomePage({
             <StaggerItem distance={10} duration={0.34}>
               <div className="hero-actions">
                 <motion.a
-                  className="button button--navy"
+                  className="button button--navy home-hero-cta-primary"
                   href="#booking"
                   whileHover={{ y: -2 }}
                   whileTap={TACTILE_TAP}
@@ -353,7 +353,7 @@ export function HomePage({
                   whileHover={{ y: -2 }}
                   whileTap={TACTILE_TAP}
                 >
-                  <Link className="button button--outline" to="/fleet">
+                  <Link className="button button--outline home-hero-cta-secondary" to="/fleet">
                     Explore Fleet <ArrowIcon />
                   </Link>
                 </motion.div>
@@ -464,10 +464,10 @@ export function HomePage({
                     variants={fadeUpVariant(18, 0.48)}
                   >
                     <span aria-hidden="true" className="why-us-icon-badge">
-                      {item.icon === "car" && <Car size={17} strokeWidth={1.7} />}
-                      {item.icon === "steering" && <Icon name="steering" width={17} height={17} />}
-                      {item.icon === "plane" && <Plane size={17} strokeWidth={1.7} />}
-                      {item.icon === "receipt" && <Receipt size={17} strokeWidth={1.7} />}
+                      {item.icon === "car" && <Car size={18} strokeWidth={1.85} />}
+                      {item.icon === "steering" && <Icon name="steering" width={18} height={18} />}
+                      {item.icon === "plane" && <Plane size={18} strokeWidth={1.85} />}
+                      {item.icon === "receipt" && <Receipt size={18} strokeWidth={1.85} />}
                     </span>
                     <div className="why-us-body">
                       <h3>{item.title}</h3>
@@ -644,7 +644,7 @@ export function HomePage({
           </StaggerItem>
         </StaggerGroup>
       </section>
-    </>
+    </div>
   );
 }
 
@@ -985,14 +985,7 @@ export function VehicleDetailsPage({ onOpenBooking: _onOpenBooking }: { onOpenBo
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [bookingSuccess, setBookingSuccess] = useState<any>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [razorpayEnabled, setRazorpayEnabled] = useState(false);
-  const [payingOnline, setPayingOnline] = useState(false);
-  const [paymentFeedback, setPaymentFeedback] = useState<{ tone: "success" | "error"; text: string } | null>(null);
   const [quoteRefreshKey, setQuoteRefreshKey] = useState(0);
-
-  useEffect(() => {
-    fetchPaymentCapabilities().then((caps) => setRazorpayEnabled(caps.razorpayEnabled));
-  }, []);
   const submittingRef = useRef(false);
   const idempotencyKeyRef = useRef(
     `dyd-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
@@ -1403,53 +1396,10 @@ export function VehicleDetailsPage({ onOpenBooking: _onOpenBooking }: { onOpenBo
                     </div>
                   </div>
                   <p className="text-muted">
-                    {bookingSuccess.booking?.payment_status === "paid_online"
-                      ? "Online payment verified and booking confirmed. You may also share your reference on WhatsApp:"
-                      : "Your dates are now reserved. Pay online now or share your booking reference on WhatsApp for offline handover payment:"}
+                    Your dates are now reserved. Payment is arranged directly with the vehicle owner or Drive Your
+                    Dreams concierge outside this website. Share your booking reference on WhatsApp to coordinate
+                    handover and payment:
                   </p>
-                  {paymentFeedback && (
-                    <p
-                      className={`doorstep-status doorstep-status--${paymentFeedback.tone}`}
-                      role={paymentFeedback.tone === "error" ? "alert" : "status"}
-                      style={{ marginBottom: "0.75rem" }}
-                    >
-                      {paymentFeedback.text}
-                    </p>
-                  )}
-                  {razorpayEnabled &&
-                    bookingSuccess.booking?.payment_status !== "paid_online" &&
-                    bookingSuccess.booking?.booking_reference && (
-                      <motion.button
-                        className="button button--navy button--full"
-                        disabled={payingOnline}
-                        onClick={async () => {
-                          setPayingOnline(true);
-                          setPaymentFeedback(null);
-                          const res = await launchRazorpayBookingPayment({
-                            bookingReference: bookingSuccess.booking.booking_reference,
-                            customerName: bookingSuccess.booking.customer_name || customerName,
-                            customerEmail: bookingSuccess.booking.customer_email || customerEmail,
-                            customerPhone: bookingSuccess.booking.customer_phone || customerPhone,
-                            vehicleName: bookingSuccess.booking.vehicle_name || vehicle.name,
-                          });
-                          setPayingOnline(false);
-                          if (res.ok) {
-                            setPaymentFeedback({ tone: "success", text: res.message });
-                            if (res.booking) {
-                              setBookingSuccess((prev: any) => (prev ? { ...prev, booking: res.booking } : prev));
-                            }
-                          } else {
-                            setPaymentFeedback({ tone: "error", text: res.message });
-                          }
-                        }}
-                        style={{ marginBottom: "0.65rem" }}
-                        type="button"
-                        whileHover={{ y: -1 }}
-                        whileTap={TACTILE_TAP}
-                      >
-                        {payingOnline ? "Opening Secure Razorpay Checkout…" : "Pay Online Now (UPI / Card / NetBanking)"}
-                      </motion.button>
-                    )}
                   <motion.a
                     href={bookingSuccess.whatsappUrl}
                     target="_blank"
@@ -1796,47 +1746,67 @@ export function OffersPage({ onOpenBooking: _onOpenBooking }: { onOpenBooking?: 
             <em>Curated Privileges.</em>
           </>
         }
-        copy="Exclusive promotional codes and seasonal privileges for luxury car rentals in Lucknow."
+        copy="Seasonal privileges and curated packages for luxury car rentals in Lucknow."
       />
       <section className="section section--ivory">
         <div className="container">
-          <motion.div
-            animate="visible"
-            className="offers-showcase-grid"
-            initial="hidden"
-            variants={staggerContainer(0.1, 0.05)}
-          >
-            {offers.map((offer) => (
-              <motion.div
-                className="offer-showcase-card"
-                key={offer.code}
-                variants={scaleRevealVariant(0.96, 0.52)}
-                whileHover={{ y: -6, transition: { duration: 0.24, ease: LUXURY_EASE } }}
-              >
-                <div className="offer-showcase-badge">{offer.badge}</div>
-                <div className="offer-showcase-header">
-                  <span className="offer-discount">{offer.discount}</span>
-                  <motion.span
-                    className="offer-code-pill"
-                    transition={{ duration: 0.2 }}
-                    whileHover={{ scale: 1.05 }}
-                  >
-                    {offer.code}
-                  </motion.span>
-                </div>
-                <h3>{offer.title}</h3>
-                <p>{offer.description}</p>
-                <div className="offer-showcase-footer">
-                  <span className="offer-validity-text">{offer.validity}</span>
-                  <motion.div whileHover={{ scale: 1.02 }} whileTap={TACTILE_TAP}>
-                    <Link to="/fleet" className="button button--navy button--sm">
-                      Apply &amp; Book Fleet <ArrowRight size={14} />
-                    </Link>
-                  </motion.div>
-                </div>
-              </motion.div>
-            ))}
-          </motion.div>
+          {offers.length === 0 ? (
+            <div className="offer-showcase-card" style={{ maxWidth: "680px", margin: "0 auto", textAlign: "center" }}>
+              <div className="offer-showcase-badge" style={{ margin: "0 auto 0.75rem" }}>
+                Coming Soon
+              </div>
+              <h3>Rewards &amp; Promotional Offers Coming Soon</h3>
+              <p>
+                Digital promotional codes and our loyalty programme are currently being prepared. All fleet bookings use transparent daily pricing with zero hidden fees. For bespoke wedding or corporate packages, contact our Lucknow concierge desk.
+              </p>
+              <div style={{ display: "flex", gap: "0.75rem", justifyContent: "center", flexWrap: "wrap", marginTop: "1.25rem" }}>
+                <Link to="/fleet" className="button button--navy button--sm">
+                  Explore Fleet <ArrowRight size={14} />
+                </Link>
+                <Link to="/contact" className="button button--outline button--sm">
+                  Contact Concierge
+                </Link>
+              </div>
+            </div>
+          ) : (
+            <motion.div
+              animate="visible"
+              className="offers-showcase-grid"
+              initial="hidden"
+              variants={staggerContainer(0.1, 0.05)}
+            >
+              {offers.map((offer) => (
+                <motion.div
+                  className="offer-showcase-card"
+                  key={offer.code}
+                  variants={scaleRevealVariant(0.96, 0.52)}
+                  whileHover={{ y: -6, transition: { duration: 0.24, ease: LUXURY_EASE } }}
+                >
+                  <div className="offer-showcase-badge">{offer.badge}</div>
+                  <div className="offer-showcase-header">
+                    <span className="offer-discount">{offer.discount}</span>
+                    <motion.span
+                      className="offer-code-pill"
+                      transition={{ duration: 0.2 }}
+                      whileHover={{ scale: 1.05 }}
+                    >
+                      {offer.code}
+                    </motion.span>
+                  </div>
+                  <h3>{offer.title}</h3>
+                  <p>{offer.description}</p>
+                  <div className="offer-showcase-footer">
+                    <span className="offer-validity-text">{offer.validity}</span>
+                    <motion.div whileHover={{ scale: 1.02 }} whileTap={TACTILE_TAP}>
+                      <Link to="/fleet" className="button button--navy button--sm">
+                        Apply &amp; Book Fleet <ArrowRight size={14} />
+                      </Link>
+                    </motion.div>
+                  </div>
+                </motion.div>
+              ))}
+            </motion.div>
+          )}
         </div>
       </section>
       <ContactStrip />

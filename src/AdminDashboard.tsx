@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react
 import { Link, useNavigate } from "react-router-dom";
 import { AnimatePresence, motion } from "motion/react";
 import { useAuth } from "./auth";
+import { resolveKycAuditTimelineState } from "./kycAuditTimeline";
 import {
   LayoutDashboard,
   CalendarDays,
@@ -29,6 +30,71 @@ import {
 } from "./motion";
 import { AdminAnalyticsCharts, PortalShell } from "./dashboards";
 
+type CanonicalPaymentStatus = "pending" | "partially_paid" | "paid" | "refunded";
+
+type AdminBooking = {
+  id: string;
+  booking_reference: string;
+  customer_id?: string | null;
+  vehicle_id?: string | null;
+  vehicle_slug?: string | null;
+  customer_name: string;
+  customer_email: string;
+  customer_phone: string;
+  vehicle_name: string;
+  pickup_location: string;
+  drop_location: string;
+  pickup_address?: string | null;
+  drop_address?: string | null;
+  pickup_date: string;
+  return_date: string;
+  pickup_time?: string;
+  return_time?: string;
+  rental_days?: number;
+  estimated_rental?: number | string | null;
+  total_rental_payable?: number | string | null;
+  security_deposit_note?: string | null;
+  status: string;
+  payment_status: CanonicalPaymentStatus | string;
+  total_paid?: number | string | null;
+  total_refunded?: number | string | null;
+  net_paid?: number | string | null;
+  balance_due?: number | string | null;
+  legacy_payment_status?: string | null;
+  payment_needs_reconciliation?: boolean;
+  created_at?: string;
+};
+
+type AdminPaymentSummary = {
+  booking_id: string;
+  booking_reference: string;
+  booking_status: string;
+  payment_status: CanonicalPaymentStatus | string;
+  total_rental_payable: number | string;
+  total_paid: number | string;
+  total_refunded: number | string;
+  net_paid: number | string;
+  balance_due: number | string;
+  legacy_payment_status?: string | null;
+  payment_needs_reconciliation?: boolean;
+};
+
+type AdminPaymentRecord = {
+  id: string;
+  booking_id: string;
+  entry_type: "payment" | "refund";
+  amount: number | string;
+  payment_method: "cash" | "upi" | "bank_transfer" | "card_offline" | "other" | string;
+  payment_date: string;
+  reference_number?: string | null;
+  notes?: string | null;
+  recorded_by?: string | null;
+  recorded_by_role: "vendor" | "admin" | string;
+  recorded_by_name?: string | null;
+  recorded_by_email?: string | null;
+  created_at: string;
+};
+
 type AdminStats = {
   totalBookings: number;
   pendingBookings: number;
@@ -36,6 +102,10 @@ type AdminStats = {
   completedBookings: number;
   cancelledBookings: number;
   totalRevenue: number;
+  totalPaymentsRecorded: number;
+  totalRefundsRecorded: number;
+  netPaymentsReceived: number;
+  outstandingBalance: number;
   paidRevenue: number;
   pendingRevenue: number;
   totalVehicles: number;
@@ -74,6 +144,40 @@ type PricingConfigState = {
   max_booking_days: number;
 };
 
+type AdminRecentPaymentEntry = {
+  id: string;
+  booking_reference: string;
+  entry_type: "payment" | "refund" | string;
+  amount: number | string;
+  payment_method: string;
+  payment_date: string;
+  reference_number?: string | null;
+  recorded_by_role?: string | null;
+  created_at?: string;
+};
+
+type AdminIntegrationHealth = {
+  integrations?: {
+    manualPaymentLedger?: {
+      enabled?: boolean;
+      mode?: string;
+    };
+    email?: {
+      provider?: string;
+      configured?: boolean;
+      adminAlertEmailConfigured?: boolean;
+    };
+    whatsapp?: {
+      cloudApiConfigured?: boolean;
+      bookingTemplateConfigured?: boolean;
+      waMeFallbackActive?: boolean;
+    };
+  };
+  recentPayments?: AdminRecentPaymentEntry[];
+  recentNotifications?: any[];
+  recentPayouts?: any[];
+};
+
 const EMPTY_STATS: AdminStats = {
   totalBookings: 0,
   pendingBookings: 0,
@@ -81,6 +185,10 @@ const EMPTY_STATS: AdminStats = {
   completedBookings: 0,
   cancelledBookings: 0,
   totalRevenue: 0,
+  totalPaymentsRecorded: 0,
+  totalRefundsRecorded: 0,
+  netPaymentsReceived: 0,
+  outstandingBalance: 0,
   paidRevenue: 0,
   pendingRevenue: 0,
   totalVehicles: 0,
@@ -103,20 +211,59 @@ const ALLOWED_TRANSITIONS: Record<string, string[]> = {
   cancelled: [],
 };
 
-const formatInr = (val: number | string | null | undefined) =>
-  `₹${new Intl.NumberFormat("en-IN", { maximumFractionDigits: 0 }).format(Number(val) || 0)}`;
+const formatInr = (val: number | string | null | undefined) => {
+  const num = Number(val ?? 0);
+  const safe = Number.isFinite(num) ? num : 0;
+  return `₹${new Intl.NumberFormat("en-IN", { maximumFractionDigits: 2 }).format(safe)}`;
+};
+
+function formatAdminPaymentStatus(status?: string | null): string {
+  switch (String(status || "pending").toLowerCase()) {
+    case "paid":
+      return "Paid";
+    case "partially_paid":
+      return "Partially Paid";
+    case "refunded":
+      return "Refunded";
+    default:
+      return "Pending";
+  }
+}
+
+function formatAdminPaymentMethod(method?: string | null): string {
+  switch (String(method || "").toLowerCase()) {
+    case "cash":
+      return "Cash";
+    case "upi":
+      return "UPI";
+    case "bank_transfer":
+      return "Bank Transfer";
+    case "card_offline":
+      return "Card (Offline)";
+    default:
+      return "Other";
+  }
+}
+
+function getTodayAdminIsoDate(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, "0");
+  const d = String(now.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
 
 export function AdminDashboard({ onOpenLogin }: { onOpenLogin?: () => void }) {
   const navigate = useNavigate();
   const { user, loading: authLoading, logout } = useAuth();
 
   const [activeTab, setActiveTab] = useState<
-    "dashboard" | "bookings" | "fleet" | "vendors" | "customers" | "payments" | "testimonials" | "settings"
+    "dashboard" | "bookings" | "fleet" | "vendors" | "customers" | "kyc" | "payments" | "testimonials" | "settings"
   >("dashboard");
 
   const [stats, setStats] = useState<AdminStats>(EMPTY_STATS);
   const [vehicles, setVehicles] = useState<AdminVehicle[]>([]);
-  const [bookings, setBookings] = useState<any[]>([]);
+  const [bookings, setBookings] = useState<AdminBooking[]>([]);
   const [customers, setCustomers] = useState<any[]>([]);
   const [vendors, setVendors] = useState<any[]>([]);
   const [testimonials, setTestimonials] = useState<Testimonial[]>([]);
@@ -142,15 +289,14 @@ export function AdminDashboard({ onOpenLogin }: { onOpenLogin?: () => void }) {
   const [fleetSearch, setFleetSearch] = useState("");
 
   // Modals
-  const [selectedBooking, setSelectedBooking] = useState<any | null>(null);
+  const [selectedBooking, setSelectedBooking] = useState<AdminBooking | null>(null);
   const [selectedCustomerHistory, setSelectedCustomerHistory] = useState<{ customer: any; bookings: any[] } | null>(null);
   const [showAddModal, setShowAddModal] = useState(false);
   const [editingVehicle, setEditingVehicle] = useState<AdminVehicle | null>(null);
   const [editingTestimonial, setEditingTestimonial] = useState<Testimonial | null>(null);
   const [showTestimonialModal, setShowTestimonialModal] = useState(false);
   const [savingSettings, setSavingSettings] = useState(false);
-  const [integrationHealth, setIntegrationHealth] = useState<any>(null);
-  const [refundingBookingId, setRefundingBookingId] = useState<string | null>(null);
+  const [integrationHealth, setIntegrationHealth] = useState<AdminIntegrationHealth | null>(null);
 
   const isAdmin = Boolean(user && user.role === "admin");
 
@@ -181,7 +327,33 @@ export function AdminDashboard({ onOpenLogin }: { onOpenLogin?: () => void }) {
 
       if (statsRes.ok) {
         const d = await statsRes.json();
-        if (d) setStats({ ...EMPTY_STATS, ...d });
+        if (d) {
+          setStats({
+            ...EMPTY_STATS,
+            ...d,
+            totalBookings: Number(d.totalBookings ?? 0),
+            pendingBookings: Number(d.pendingBookings ?? 0),
+            confirmedBookings: Number(d.confirmedBookings ?? 0),
+            completedBookings: Number(d.completedBookings ?? 0),
+            cancelledBookings: Number(d.cancelledBookings ?? 0),
+            totalRevenue: Number(d.totalRevenue ?? 0),
+            totalPaymentsRecorded: Number(d.totalPaymentsRecorded ?? 0),
+            totalRefundsRecorded: Number(d.totalRefundsRecorded ?? 0),
+            netPaymentsReceived: Number(d.netPaymentsReceived ?? 0),
+            outstandingBalance: Number(d.outstandingBalance ?? 0),
+            paidRevenue: Number(d.paidRevenue ?? d.netPaymentsReceived ?? 0),
+            pendingRevenue: Number(d.pendingRevenue ?? d.outstandingBalance ?? 0),
+            totalVehicles: Number(d.totalVehicles ?? 0),
+            activeFleet: Number(d.activeFleet ?? 0),
+            availableVehicles: Number(d.availableVehicles ?? 0),
+            unavailableVehicles: Number(d.unavailableVehicles ?? 0),
+            pendingVehicles: Number(d.pendingVehicles ?? 0),
+            totalCustomers: Number(d.totalCustomers ?? 0),
+            totalVendors: Number(d.totalVendors ?? 0),
+            pendingVendors: Number(d.pendingVendors ?? 0),
+            approvedVendors: Number(d.approvedVendors ?? 0),
+          });
+        }
       }
       if (bookingsRes.ok) {
         const d = await bookingsRes.json();
@@ -350,13 +522,13 @@ export function AdminDashboard({ onOpenLogin }: { onOpenLogin?: () => void }) {
   }
 
   // ── Action Handlers ──
-  async function handleBookingUpdate(id: string, payload: { status?: string; payment_status?: string }) {
+  async function handleBookingUpdate(id: string, payload: { status: string }) {
     setNotice(null);
     const res = await fetch(`/api/bookings/${encodeURIComponent(id)}/status`, {
       method: "PATCH",
       credentials: "include",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
+      body: JSON.stringify({ status: payload.status }),
     });
     const data = await res.json().catch(() => null);
     if (!res.ok) {
@@ -443,32 +615,44 @@ export function AdminDashboard({ onOpenLogin }: { onOpenLogin?: () => void }) {
     await loadAdminData();
   }
 
-  async function handleRefundOnlineBooking(booking: any) {
-    if (refundingBookingId) return;
-    const reason = prompt(`Reason for initiating online Razorpay refund for ${booking.booking_reference}:`);
-    if (reason === null) return;
-    setRefundingBookingId(booking.id);
+  const [vendorDocModal, setVendorDocModal] = useState<{
+    vehicleName: string;
+    loading: boolean;
+    documents: Array<{ id: string; document_type: string; mime_type: string; file_size_bytes: number; uploaded_at: string }>;
+  } | null>(null);
+
+  async function openVendorVehicleDocs(vehicleId: string | undefined, vehicleName: string) {
+    if (!vehicleId) {
+      showToast("Vehicle ID unavailable for document lookup.", "error");
+      return;
+    }
+    setVendorDocModal({ vehicleName, loading: true, documents: [] });
     try {
-      const res = await fetch(`/api/admin/bookings/${encodeURIComponent(booking.id)}/refund`, {
-        method: "POST",
+      const res = await fetch(`/api/admin/vehicles/${encodeURIComponent(vehicleId)}/documents`, {
         credentials: "include",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ reason: reason.trim() || "Admin-initiated refund" }),
       });
       const data = await res.json().catch(() => null);
       if (!res.ok) {
-        showToast(data?.error || "Unable to initiate online refund.", "error");
+        showToast(data?.error || "Unable to load private compliance documents.", "error");
+        setVendorDocModal(null);
         return;
       }
-      showToast(data?.message || "Refund initiated.");
-      if (data?.booking) setSelectedBooking(data.booking);
-      await loadAdminData();
-    } finally {
-      setRefundingBookingId(null);
+      setVendorDocModal({
+        vehicleName,
+        loading: false,
+        documents: Array.isArray(data?.documents) ? data.documents : [],
+      });
+    } catch {
+      showToast("Network error while loading vehicle documents.", "error");
+      setVendorDocModal(null);
     }
   }
 
-  async function handleVehicleApproval(slug: string, approval_status: "approved" | "rejected") {
+  async function handleVehicleApproval(
+    slug: string,
+    approval_status: "approved" | "rejected",
+    is_published = approval_status === "approved"
+  ) {
     let approval_notes: string | undefined;
     if (approval_status === "rejected") {
       approval_notes = prompt("Reason for rejecting this vendor vehicle:") || undefined;
@@ -477,14 +661,24 @@ export function AdminDashboard({ onOpenLogin }: { onOpenLogin?: () => void }) {
       method: "PATCH",
       credentials: "include",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ approval_status, is_published: approval_status === "approved", approval_notes }),
+      body: JSON.stringify({
+        approval_status,
+        is_published: approval_status === "approved" ? is_published : false,
+        approval_notes,
+      }),
     });
     const data = await res.json().catch(() => null);
     if (!res.ok) {
       showToast(data?.error || "Unable to update vehicle approval.", "error");
       return;
     }
-    showToast(`Vehicle ${slug} marked as ${approval_status}.`);
+    showToast(
+      approval_status === "approved"
+        ? is_published
+          ? `Vehicle ${slug} approved and published.`
+          : `Vehicle ${slug} approved (kept unpublished).`
+        : `Vehicle ${slug} marked as rejected.`
+    );
     await loadAdminData();
   }
 
@@ -565,6 +759,7 @@ export function AdminDashboard({ onOpenLogin }: { onOpenLogin?: () => void }) {
           icon: <ShieldCheck size={18} />,
         },
         { id: "customers", label: `Customers (${stats.totalCustomers})`, icon: <Users size={18} /> },
+        { id: "kyc", label: "KYC Review", icon: <ShieldCheck size={18} /> },
         { id: "payments", label: "Revenue & Ledger", icon: <CreditCard size={18} /> },
         { id: "testimonials", label: "Testimonials", icon: <Star size={18} /> },
         { id: "settings", label: "Business Settings", icon: <Settings size={18} /> },
@@ -688,7 +883,8 @@ export function AdminDashboard({ onOpenLogin }: { onOpenLogin?: () => void }) {
                     <AnimatedCounter formatIndian immediate prefix="₹" value={stats.totalRevenue} />
                   </strong>
                   <span className="dash-metric-hint text-muted">
-                    Paid: {formatInr(stats.paidRevenue)} · Pending: {formatInr(stats.pendingRevenue)}
+                    Net Paid: {formatInr(stats.netPaymentsReceived ?? stats.paidRevenue)} · Due:{" "}
+                    {formatInr(stats.outstandingBalance ?? stats.pendingRevenue)}
                   </span>
                 </div>
               </div>
@@ -719,6 +915,68 @@ export function AdminDashboard({ onOpenLogin }: { onOpenLogin?: () => void }) {
                   </strong>
                   <span className="dash-metric-hint text-muted">
                     {stats.totalVendors} vendors ({stats.pendingVendors} pending approval)
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <div className="dash-metrics-grid" style={{ marginTop: "1rem" }}>
+              <div className="dash-metric-card">
+                <div className="dash-metric-icon bg-navy-light">
+                  <CreditCard size={22} className="text-navy" />
+                </div>
+                <div>
+                  <span className="dash-metric-label">Total Payments Recorded</span>
+                  <strong className="dash-metric-val">
+                    {formatInr(Number(stats.totalPaymentsRecorded ?? 0))}
+                  </strong>
+                  <span className="dash-metric-hint text-muted">
+                    Gross offline payments logged in ledger
+                  </span>
+                </div>
+              </div>
+
+              <div className="dash-metric-card">
+                <div className="dash-metric-icon bg-burgundy-light">
+                  <CreditCard size={22} className="text-burgundy" />
+                </div>
+                <div>
+                  <span className="dash-metric-label">Total Refunds Recorded</span>
+                  <strong className="dash-metric-val">
+                    {formatInr(Number(stats.totalRefundsRecorded ?? 0))}
+                  </strong>
+                  <span className="dash-metric-hint text-muted">
+                    Offline refunds logged in ledger
+                  </span>
+                </div>
+              </div>
+
+              <div className="dash-metric-card">
+                <div className="dash-metric-icon bg-green-light">
+                  <CheckCircle2 size={22} className="text-green" />
+                </div>
+                <div>
+                  <span className="dash-metric-label">Net Payments Received</span>
+                  <strong className="dash-metric-val">
+                    {formatInr(Number(stats.netPaymentsReceived ?? 0))}
+                  </strong>
+                  <span className="dash-metric-hint text-muted">
+                    Recorded payments minus recorded refunds
+                  </span>
+                </div>
+              </div>
+
+              <div className="dash-metric-card">
+                <div className="dash-metric-icon bg-gold-light">
+                  <BarChart3 size={22} className="text-gold" />
+                </div>
+                <div>
+                  <span className="dash-metric-label">Outstanding Customer Balance</span>
+                  <strong className="dash-metric-val">
+                    {formatInr(Number(stats.outstandingBalance ?? 0))}
+                  </strong>
+                  <span className="dash-metric-hint text-muted">
+                    Unpaid balance across active &amp; upcoming bookings
                   </span>
                 </div>
               </div>
@@ -766,7 +1024,7 @@ export function AdminDashboard({ onOpenLogin }: { onOpenLogin?: () => void }) {
                         <td>{b.vehicle_name}</td>
                         <td>{String(b.pickup_date).slice(0, 10)}</td>
                         <td><strong>{formatInr(b.total_rental_payable ?? b.estimated_rental)}</strong></td>
-                        <td><span className="badge-tag">{b.payment_status || "pending_offline"}</span></td>
+                        <td><span className="badge-tag">{formatAdminPaymentStatus(b.payment_status)}</span></td>
                         <td><span className={`status-badge status-${b.status}`}>{b.status}</span></td>
                       </tr>
                     ))}
@@ -796,7 +1054,7 @@ export function AdminDashboard({ onOpenLogin }: { onOpenLogin?: () => void }) {
               <div className="dash-card-header">
                 <div>
                   <h3>All Fleet Bookings ({filteredBookings.length})</h3>
-                  <p className="text-muted">Live PostgreSQL reservations with validated status &amp; payment transitions.</p>
+                  <p className="text-muted">Live PostgreSQL reservations with validated booking lifecycle transitions and manual payment ledger.</p>
                 </div>
               </div>
 
@@ -877,22 +1135,37 @@ export function AdminDashboard({ onOpenLogin }: { onOpenLogin?: () => void }) {
                             )}
                           </td>
                           <td>
-                            <select
-                              aria-label={`Payment for ${b.booking_reference}`}
-                              className="admin-inline-select"
-                              onChange={(e) => handleBookingUpdate(b.id, { payment_status: e.target.value })}
-                              value={b.payment_status || "pending_offline"}
-                            >
-                              <option value="pending_offline">pending_offline</option>
-                              <option value="pending_online">pending_online</option>
-                              <option value="paid_cash">paid_cash</option>
-                              <option value="paid_transfer">paid_transfer</option>
-                              <option value="paid_online">paid_online</option>
-                              <option value="refund_pending">refund_pending</option>
-                              <option value="refunded">refunded</option>
-                              <option value="payment_failed">payment_failed</option>
-                              <option value="payment_expired">payment_expired</option>
-                            </select>
+                            {(() => {
+                              const payable = Number(b.total_rental_payable ?? b.estimated_rental ?? 0);
+                              const totalPaid = Number(b.total_paid ?? 0);
+                              const totalRefunded = Number(b.total_refunded ?? 0);
+                              const netPaid =
+                                b.net_paid !== undefined && b.net_paid !== null
+                                  ? Number(b.net_paid)
+                                  : Math.max(0, totalPaid - totalRefunded);
+                              const balanceDue =
+                                b.balance_due !== undefined && b.balance_due !== null
+                                  ? Number(b.balance_due)
+                                  : Math.max(0, payable - totalPaid + totalRefunded);
+                              const isCancelled = b.status === "cancelled";
+
+                              return (
+                                <div>
+                                  <span className="badge-tag">{formatAdminPaymentStatus(b.payment_status)}</span>
+                                  {b.payment_needs_reconciliation && (
+                                    <div style={{ marginTop: "0.2rem" }}>
+                                      <small className="text-danger">Needs Reconciliation</small>
+                                    </div>
+                                  )}
+                                  <div style={{ marginTop: "0.25rem", fontSize: "0.76rem" }}>
+                                    Paid: <strong>{formatInr(netPaid)}</strong>
+                                  </div>
+                                  <small className="text-muted">
+                                    Due: {isCancelled ? "—" : formatInr(balanceDue)}
+                                  </small>
+                                </div>
+                              );
+                            })()}
                           </td>
                           <td>
                             <button
@@ -900,7 +1173,7 @@ export function AdminDashboard({ onOpenLogin }: { onOpenLogin?: () => void }) {
                               onClick={() => setSelectedBooking(b)}
                               type="button"
                             >
-                              View
+                              Payments
                             </button>
                           </td>
                         </tr>
@@ -1156,14 +1429,28 @@ export function AdminDashboard({ onOpenLogin }: { onOpenLogin?: () => void }) {
                           <div style={{ display: "flex", gap: "0.4rem", flexWrap: "wrap" }}>
                             <button
                               className="dash-action-btn"
-                              onClick={() => handleVehicleApproval(v.slug, "approved")}
+                              onClick={() => openVendorVehicleDocs(v.id, `${v.name} (${v.variant})`)}
+                              type="button"
+                            >
+                              Private Docs
+                            </button>
+                            <button
+                              className="dash-action-btn"
+                              onClick={() => handleVehicleApproval(v.slug, "approved", false)}
+                              type="button"
+                            >
+                              Approve Only
+                            </button>
+                            <button
+                              className="dash-action-btn"
+                              onClick={() => handleVehicleApproval(v.slug, "approved", true)}
                               type="button"
                             >
                               Approve &amp; Publish
                             </button>
                             <button
                               className="dash-action-btn"
-                              onClick={() => handleVehicleApproval(v.slug, "rejected")}
+                              onClick={() => handleVehicleApproval(v.slug, "rejected", false)}
                               type="button"
                             >
                               Reject
@@ -1181,6 +1468,42 @@ export function AdminDashboard({ onOpenLogin }: { onOpenLogin?: () => void }) {
                 </table>
               </div>
             </div>
+            {vendorDocModal && (
+              <div className="dash-card" style={{ marginTop: "1rem" }}>
+                <div className="dash-card-header">
+                  <div>
+                    <h4>Private Compliance Documents — {vendorDocModal.vehicleName}</h4>
+                    <p className="text-muted">Encrypted private storage. Access is admin-only and audit-logged.</p>
+                  </div>
+                  <button
+                    className="dash-action-btn"
+                    onClick={() => setVendorDocModal(null)}
+                    type="button"
+                  >
+                    Close
+                  </button>
+                </div>
+                {vendorDocModal.loading ? (
+                  <p className="text-muted">Loading encrypted documents…</p>
+                ) : vendorDocModal.documents.length === 0 ? (
+                  <p className="text-muted">No private compliance documents uploaded for this vehicle yet.</p>
+                ) : (
+                  <div style={{ display: "flex", gap: "0.75rem", flexWrap: "wrap", paddingTop: "0.5rem" }}>
+                    {vendorDocModal.documents.map((doc) => (
+                      <a
+                        className="dash-action-btn"
+                        href={`/api/admin/vendor-documents/${encodeURIComponent(doc.id)}/view`}
+                        key={doc.id}
+                        rel="noopener noreferrer"
+                        target="_blank"
+                      >
+                        View {doc.document_type.toUpperCase()} ({Math.max(1, Math.round(doc.file_size_bytes / 1024))} KB)
+                      </a>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
           </motion.div>
         )}
 
@@ -1279,6 +1602,20 @@ export function AdminDashboard({ onOpenLogin }: { onOpenLogin?: () => void }) {
           </motion.div>
         )}
 
+        {/* TAB 5B: ADMIN KYC REVIEW QUEUE */}
+        {activeTab === "kyc" && (
+          <motion.div
+            animate="animate"
+            className="dash-view-content"
+            exit="exit"
+            initial="initial"
+            key="admin-kyc"
+            variants={tabContentVariants}
+          >
+            <AdminKycReviewSection onReviewed={loadAdminData} onToast={showToast} />
+          </motion.div>
+        )}
+
         {/* TAB 6: REAL REVENUE & PAYMENT LEDGER */}
         {activeTab === "payments" && (
           <motion.div
@@ -1292,8 +1629,10 @@ export function AdminDashboard({ onOpenLogin }: { onOpenLogin?: () => void }) {
             <div className="dash-card">
               <div className="dash-card-header">
                 <div>
-                  <h3>Live Revenue &amp; Payment Summary</h3>
-                  <p className="text-muted">Computed strictly from real non-cancelled PostgreSQL bookings.</p>
+                  <h3>Live Revenue &amp; Manual Payment Summary</h3>
+                  <p className="text-muted">
+                    Booking value (excluding cancelled) and recorded customer ledger totals. Completed bookings are never counted as paid without ledger entries.
+                  </p>
                 </div>
                 <BarChart3 size={20} className="text-gold" />
               </div>
@@ -1303,12 +1642,22 @@ export function AdminDashboard({ onOpenLogin }: { onOpenLogin?: () => void }) {
                   <strong>{formatInr(stats.totalRevenue)}</strong>
                 </div>
                 <div className="summary-col">
-                  <span>Collected (Cash / Transfer)</span>
-                  <strong className="text-success">{formatInr(stats.paidRevenue)}</strong>
+                  <span>Total Payments Recorded</span>
+                  <strong>{formatInr(stats.totalPaymentsRecorded)}</strong>
                 </div>
                 <div className="summary-col">
-                  <span>Pending Offline Collection</span>
-                  <strong>{formatInr(stats.pendingRevenue)}</strong>
+                  <span>Total Refunds Recorded</span>
+                  <strong>{formatInr(stats.totalRefundsRecorded)}</strong>
+                </div>
+                <div className="summary-col">
+                  <span>Net Payments Received</span>
+                  <strong className="text-success">
+                    {formatInr(stats.netPaymentsReceived ?? stats.paidRevenue)}
+                  </strong>
+                </div>
+                <div className="summary-col">
+                  <span>Outstanding Customer Balance</span>
+                  <strong>{formatInr(stats.outstandingBalance ?? stats.pendingRevenue)}</strong>
                 </div>
               </div>
             </div>
@@ -1496,7 +1845,7 @@ export function AdminDashboard({ onOpenLogin }: { onOpenLogin?: () => void }) {
               </form>
             </div>
 
-            {/* PHASE 7: INTEGRATIONS HEALTH, RECENT PAYMENTS, PAYOUTS & NOTIFICATION LOGS */}
+            {/* INTEGRATIONS HEALTH, MANUAL PAYMENT LEDGER, PAYOUTS & NOTIFICATION LOGS */}
             <div className="dash-card" style={{ marginTop: "1.25rem" }}>
               <div className="dash-card-header">
                 <div>
@@ -1506,11 +1855,13 @@ export function AdminDashboard({ onOpenLogin }: { onOpenLogin?: () => void }) {
               </div>
               <div className="dash-stats-summary-box">
                 <div className="summary-col">
-                  <span>Razorpay Gateway</span>
+                  <span>Manual Payment Ledger</span>
                   <strong>
-                    {integrationHealth?.integrations?.razorpay?.configured ? "Configured" : "Not Configured"}
+                    {integrationHealth?.integrations?.manualPaymentLedger?.enabled !== false ? "Active" : "Disabled"}
                     {" · "}
-                    {integrationHealth?.integrations?.razorpay?.webhookSecretConfigured ? "Webhook Ready" : "No Webhook Secret"}
+                    {integrationHealth?.integrations?.manualPaymentLedger?.mode === "direct_offline_to_owner"
+                      ? "Direct Offline to Owner"
+                      : integrationHealth?.integrations?.manualPaymentLedger?.mode || "Direct Offline"}
                   </strong>
                 </div>
                 <div className="summary-col">
@@ -1531,8 +1882,8 @@ export function AdminDashboard({ onOpenLogin }: { onOpenLogin?: () => void }) {
             <div className="dash-card" style={{ marginTop: "1.25rem" }}>
               <div className="dash-card-header">
                 <div>
-                  <h3>Recent Online Payment Transactions ({integrationHealth?.recentPayments?.length || 0})</h3>
-                  <p className="text-muted">Verified Razorpay orders, captures, failures, and refund references.</p>
+                  <h3>Recent Manual Payment Ledger Entries ({integrationHealth?.recentPayments?.length || 0})</h3>
+                  <p className="text-muted">Immutable direct-to-owner payment and refund records logged by admins and vendors.</p>
                 </div>
               </div>
               <div className="dash-table-wrap">
@@ -1540,29 +1891,32 @@ export function AdminDashboard({ onOpenLogin }: { onOpenLogin?: () => void }) {
                   <thead>
                     <tr>
                       <th>Booking Ref</th>
-                      <th>Order / Payment ID</th>
+                      <th>Type</th>
                       <th>Amount</th>
-                      <th>Status</th>
-                      <th>Refund ID</th>
+                      <th>Method</th>
+                      <th>Payment Date</th>
+                      <th>Reference</th>
+                      <th>Recorded By</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {(integrationHealth?.recentPayments || []).map((tx: any) => (
-                      <tr key={tx.id}>
-                        <td><code>{tx.booking_reference}</code></td>
+                    {(integrationHealth?.recentPayments || []).map((entry) => (
+                      <tr key={entry.id}>
+                        <td><code>{entry.booking_reference || "—"}</code></td>
                         <td>
-                          <small>
-                            {tx.provider_order_id || "—"}
-                            {tx.provider_payment_id ? ` / ${tx.provider_payment_id}` : ""}
-                          </small>
+                          <span className="badge-tag">
+                            {entry.entry_type === "refund" ? "Refund" : "Payment"}
+                          </span>
                         </td>
-                        <td><strong>{formatInr((Number(tx.amount_paise) || 0) / 100)}</strong></td>
-                        <td><span className="badge-tag">{tx.status}</span></td>
-                        <td><code>{tx.provider_refund_id || "—"}</code></td>
+                        <td><strong>{formatInr(Number(entry.amount ?? 0))}</strong></td>
+                        <td>{formatAdminPaymentMethod(entry.payment_method)}</td>
+                        <td>{String(entry.payment_date || "").slice(0, 10) || "—"}</td>
+                        <td><code>{entry.reference_number || "—"}</code></td>
+                        <td style={{ textTransform: "capitalize" }}>{entry.recorded_by_role || "—"}</td>
                       </tr>
                     ))}
                     {(integrationHealth?.recentPayments || []).length === 0 && (
-                      <tr><td colSpan={5} className="text-muted">No online payment transactions recorded yet.</td></tr>
+                      <tr><td colSpan={7} className="text-muted">No manual payment entries recorded yet.</td></tr>
                     )}
                   </tbody>
                 </table>
@@ -1662,7 +2016,7 @@ export function AdminDashboard({ onOpenLogin }: { onOpenLogin?: () => void }) {
           >
             <motion.div
               animate="animate"
-              className="modal-dialog"
+              className="modal-dialog modal-dialog--wide"
               exit="exit"
               initial="initial"
               onClick={(e) => e.stopPropagation()}
@@ -1687,7 +2041,9 @@ export function AdminDashboard({ onOpenLogin }: { onOpenLogin?: () => void }) {
                 </div>
                 <div className="admin-detail-item">
                   <span>Status / Payment</span>
-                  <strong>{selectedBooking.status} · {selectedBooking.payment_status}</strong>
+                  <strong>
+                    {selectedBooking.status} · {formatAdminPaymentStatus(selectedBooking.payment_status)}
+                  </strong>
                 </div>
                 <div className="admin-detail-item admin-detail-item--full">
                   <span>Pickup Location &amp; Doorstep Address</span>
@@ -1718,18 +2074,31 @@ export function AdminDashboard({ onOpenLogin }: { onOpenLogin?: () => void }) {
                   </strong>
                 </div>
               </div>
-              {selectedBooking.payment_status === "paid_online" && (
-                <div style={{ marginTop: "1rem", display: "flex", justifyContent: "flex-end" }}>
-                  <button
-                    className="button button--outline button--sm"
-                    disabled={refundingBookingId === selectedBooking.id}
-                    onClick={() => handleRefundOnlineBooking(selectedBooking)}
-                    type="button"
-                  >
-                    {refundingBookingId === selectedBooking.id ? "Initiating Refund…" : "Initiate Online Refund (Razorpay)"}
-                  </button>
-                </div>
-              )}
+
+              <AdminPaymentLedgerSection
+                booking={selectedBooking}
+                onRecorded={async (updatedSummary, msg) => {
+                  showToast(msg);
+                  if (updatedSummary) {
+                    setSelectedBooking((prev) =>
+                      prev
+                        ? {
+                            ...prev,
+                            payment_status: updatedSummary.payment_status,
+                            total_paid: updatedSummary.total_paid,
+                            total_refunded: updatedSummary.total_refunded,
+                            net_paid: updatedSummary.net_paid,
+                            balance_due: updatedSummary.balance_due,
+                            legacy_payment_status: updatedSummary.legacy_payment_status ?? prev.legacy_payment_status,
+                            payment_needs_reconciliation:
+                              updatedSummary.payment_needs_reconciliation ?? prev.payment_needs_reconciliation,
+                          }
+                        : prev
+                    );
+                  }
+                  await loadAdminData();
+                }}
+              />
             </motion.div>
           </motion.div>
         )}
@@ -2057,5 +2426,834 @@ export function AdminDashboard({ onOpenLogin }: { onOpenLogin?: () => void }) {
         )}
       </AnimatePresence>
     </PortalShell>
+  );
+}
+
+function AdminPaymentLedgerSection({
+  booking,
+  onRecorded,
+}: {
+  booking: AdminBooking;
+  onRecorded: (summary: AdminPaymentSummary | null, message: string) => Promise<void>;
+}) {
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [summary, setSummary] = useState<AdminPaymentSummary | null>(null);
+  const [records, setRecords] = useState<AdminPaymentRecord[]>([]);
+
+  const [entryType, setEntryType] = useState<"payment" | "refund">("payment");
+  const [amountInput, setAmountInput] = useState("");
+  const [paymentMethod, setPaymentMethod] = useState<"cash" | "upi" | "bank_transfer" | "card_offline" | "other">("upi");
+  const [paymentDate, setPaymentDate] = useState(getTodayAdminIsoDate());
+  const [referenceNumber, setReferenceNumber] = useState("");
+  const [notes, setNotes] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [formSuccess, setFormSuccess] = useState<string | null>(null);
+
+  const fetchLedger = useCallback(async () => {
+    setLoading(true);
+    setLoadError(null);
+    try {
+      const res = await fetch(`/api/admin/bookings/${encodeURIComponent(booking.id)}/payments`, {
+        credentials: "include",
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        setLoadError(data?.error || "Unable to load payment records for this booking.");
+        setSummary(null);
+        setRecords([]);
+        return;
+      }
+      setSummary(data?.summary || null);
+      setRecords(Array.isArray(data?.records) ? data.records : []);
+    } catch {
+      setLoadError("Network error while loading payment records.");
+      setSummary(null);
+      setRecords([]);
+    } finally {
+      setLoading(false);
+    }
+  }, [booking.id]);
+
+  useEffect(() => {
+    setFormError(null);
+    setFormSuccess(null);
+    setAmountInput("");
+    setReferenceNumber("");
+    setNotes("");
+    fetchLedger();
+  }, [fetchLedger]);
+
+  async function handleSubmit(e: FormEvent) {
+    e.preventDefault();
+    if (submitting) return;
+    setFormError(null);
+    setFormSuccess(null);
+
+    const trimmedAmount = amountInput.trim();
+    if (!/^\d+(\.\d{1,2})?$/.test(trimmedAmount)) {
+      setFormError("Enter a valid positive INR amount with at most two decimal places.");
+      return;
+    }
+    const parsedAmount = Number(trimmedAmount);
+    if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
+      setFormError("Amount must be greater than ₹0.");
+      return;
+    }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(paymentDate)) {
+      setFormError("Please select a valid payment date.");
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const res = await fetch(`/api/admin/bookings/${encodeURIComponent(booking.id)}/payments`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({
+          entry_type: entryType,
+          amount: parsedAmount,
+          payment_method: paymentMethod,
+          payment_date: paymentDate,
+          reference_number: referenceNumber.trim(),
+          notes: notes.trim(),
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        setFormError(data?.error || "Could not record this payment entry.");
+        return;
+      }
+
+      const msg =
+        entryType === "refund"
+          ? `Refund of ${formatInr(parsedAmount)} recorded for ${booking.booking_reference}.`
+          : `Payment of ${formatInr(parsedAmount)} recorded for ${booking.booking_reference}.`;
+      setFormSuccess(msg);
+      setAmountInput("");
+      setReferenceNumber("");
+      setNotes("");
+      await fetchLedger();
+      await onRecorded(data?.summary || null, msg);
+    } catch {
+      setFormError("Network error while recording entry. Please retry.");
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  const payable = Number(
+    summary?.total_rental_payable ?? booking.total_rental_payable ?? booking.estimated_rental ?? 0
+  );
+  const totalPaid = Number(summary?.total_paid ?? booking.total_paid ?? 0);
+  const totalRefunded = Number(summary?.total_refunded ?? booking.total_refunded ?? 0);
+  const netPaid = Number(summary?.net_paid ?? Math.max(0, totalPaid - totalRefunded));
+  const balanceDue = Number(summary?.balance_due ?? Math.max(0, payable - totalPaid + totalRefunded));
+  const isCancelled = (summary?.booking_status || booking.status) === "cancelled";
+  const legacyStatus = summary?.legacy_payment_status ?? booking.legacy_payment_status ?? null;
+  const needsReconciliation = Boolean(
+    summary?.payment_needs_reconciliation ?? booking.payment_needs_reconciliation
+  );
+
+  return (
+    <div style={{ marginTop: "1.25rem", paddingTop: "1rem", borderTop: "1px solid var(--color-border)" }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "0.75rem" }}>
+        <h4 style={{ margin: 0 }}>Manual Payment Ledger &amp; Reconciliation</h4>
+        <button className="dash-action-btn" disabled={loading} onClick={fetchLedger} type="button">
+          Refresh Ledger
+        </button>
+      </div>
+
+      {needsReconciliation && (
+        <p className="doorstep-status doorstep-status--error" role="alert" style={{ marginBottom: "0.85rem" }}>
+          Reconciliation required: this booking previously had a legacy payment status
+          {legacyStatus ? ` (${legacyStatus})` : ""} with ₹0 recorded in the manual payment ledger. Verify actual
+          receipts and record verified entries below.
+        </p>
+      )}
+
+      {!needsReconciliation && legacyStatus && (
+        <p className="text-muted" style={{ marginBottom: "0.75rem", fontSize: "0.8rem" }}>
+          Historical legacy payment status: <code>{legacyStatus}</code>
+        </p>
+      )}
+
+      {loading ? (
+        <p className="text-muted" style={{ padding: "0.75rem 0" }}>
+          Loading payment summary and ledger history…
+        </p>
+      ) : loadError ? (
+        <div style={{ padding: "0.5rem 0" }}>
+          <p className="doorstep-status doorstep-status--error" role="alert">
+            {loadError}
+          </p>
+          <button
+            className="button button--outline button--sm"
+            onClick={fetchLedger}
+            style={{ marginTop: "0.5rem" }}
+            type="button"
+          >
+            Retry
+          </button>
+        </div>
+      ) : (
+        <>
+          <div className="dash-stats-summary-box" style={{ marginBottom: "1rem" }}>
+            <div className="summary-col">
+              <span>Total Rental Payable</span>
+              <strong>{formatInr(payable)}</strong>
+            </div>
+            <div className="summary-col">
+              <span>Total Payments Recorded</span>
+              <strong>{formatInr(totalPaid)}</strong>
+            </div>
+            <div className="summary-col">
+              <span>Total Refunds Recorded</span>
+              <strong>{formatInr(totalRefunded)}</strong>
+            </div>
+            <div className="summary-col">
+              <span>Net Payments</span>
+              <strong className="text-success">{formatInr(netPaid)}</strong>
+            </div>
+            <div className="summary-col">
+              <span>Outstanding Customer Balance</span>
+              <strong>{isCancelled ? "—" : formatInr(balanceDue)}</strong>
+            </div>
+            <div className="summary-col">
+              <span>Payment Status</span>
+              <strong>{formatAdminPaymentStatus(summary?.payment_status ?? booking.payment_status)}</strong>
+            </div>
+          </div>
+
+          <form className="admin-ledger-form" onSubmit={handleSubmit}>
+            <div className="admin-ledger-form-header">
+              <h4>Record Direct Payment or Refund</h4>
+              <p className="text-muted">
+                Record only payments already received or refunds already issued outside this website. This form logs
+                immutable ledger entries and never initiates online transfers.
+              </p>
+            </div>
+
+            <div className="admin-ledger-form-grid">
+              <div className="admin-ledger-field">
+                <label className="admin-ledger-label" htmlFor="admin-ledger-entry-type">
+                  Entry Type *
+                </label>
+                <select
+                  className="admin-ledger-input"
+                  id="admin-ledger-entry-type"
+                  onChange={(e) => setEntryType(e.target.value as "payment" | "refund")}
+                  value={entryType}
+                >
+                  <option value="payment">Payment Received</option>
+                  <option value="refund">Refund Issued</option>
+                </select>
+              </div>
+
+              <div className="admin-ledger-field">
+                <label className="admin-ledger-label" htmlFor="admin-ledger-amount">
+                  Amount (INR) *
+                </label>
+                <input
+                  className="admin-ledger-input"
+                  id="admin-ledger-amount"
+                  inputMode="decimal"
+                  onChange={(e) => setAmountInput(e.target.value)}
+                  placeholder="e.g. 5000"
+                  required
+                  type="text"
+                  value={amountInput}
+                />
+              </div>
+
+              <div className="admin-ledger-field">
+                <label className="admin-ledger-label" htmlFor="admin-ledger-method">
+                  Payment Method *
+                </label>
+                <select
+                  className="admin-ledger-input"
+                  id="admin-ledger-method"
+                  onChange={(e) =>
+                    setPaymentMethod(
+                      e.target.value as "cash" | "upi" | "bank_transfer" | "card_offline" | "other"
+                    )
+                  }
+                  value={paymentMethod}
+                >
+                  <option value="cash">Cash</option>
+                  <option value="upi">UPI</option>
+                  <option value="bank_transfer">Bank Transfer</option>
+                  <option value="card_offline">Card (Offline)</option>
+                  <option value="other">Other</option>
+                </select>
+              </div>
+
+              <div className="admin-ledger-field">
+                <label className="admin-ledger-label" htmlFor="admin-ledger-date">
+                  Payment Date *
+                </label>
+                <input
+                  className="admin-ledger-input"
+                  id="admin-ledger-date"
+                  onChange={(e) => setPaymentDate(e.target.value)}
+                  required
+                  type="date"
+                  value={paymentDate}
+                />
+              </div>
+            </div>
+
+            <div className="admin-ledger-field">
+              <label className="admin-ledger-label" htmlFor="admin-ledger-ref">
+                Reference Number (Optional)
+              </label>
+              <input
+                className="admin-ledger-input"
+                id="admin-ledger-ref"
+                maxLength={120}
+                onChange={(e) => setReferenceNumber(e.target.value)}
+                placeholder="UTR / UPI Ref / Receipt #"
+                type="text"
+                value={referenceNumber}
+              />
+            </div>
+
+            <div className="admin-ledger-field">
+              <label className="admin-ledger-label" htmlFor="admin-ledger-notes">
+                Notes (Optional)
+              </label>
+              <textarea
+                className="admin-ledger-input admin-ledger-textarea"
+                id="admin-ledger-notes"
+                maxLength={1000}
+                onChange={(e) => setNotes(e.target.value)}
+                placeholder="e.g. Verified offline receipt"
+                rows={3}
+                value={notes}
+              />
+            </div>
+
+            {formError && (
+              <p className="doorstep-status doorstep-status--error" role="alert">
+                {formError}
+              </p>
+            )}
+            {formSuccess && (
+              <p className="doorstep-status doorstep-status--success" role="status">
+                {formSuccess}
+              </p>
+            )}
+
+            <div className="admin-ledger-actions">
+              <button className="button button--navy button--sm admin-ledger-submit" disabled={submitting} type="submit">
+                {submitting
+                  ? "Recording…"
+                  : entryType === "refund"
+                    ? "Record Refund Entry"
+                    : "Record Payment Entry"}
+              </button>
+            </div>
+          </form>
+
+          <h4 style={{ margin: "0 0 0.5rem" }}>Immutable Payment Ledger ({records.length})</h4>
+          <div className="dash-table-wrap">
+            <table className="dash-table">
+              <thead>
+                <tr>
+                  <th>Type</th>
+                  <th>Amount</th>
+                  <th>Method</th>
+                  <th>Date</th>
+                  <th>Reference</th>
+                  <th>Notes</th>
+                  <th>Recorded By</th>
+                  <th>Role</th>
+                </tr>
+              </thead>
+              <tbody>
+                {records.map((rec) => (
+                  <tr key={rec.id}>
+                    <td>
+                      <span className="badge-tag">{rec.entry_type === "refund" ? "Refund" : "Payment"}</span>
+                    </td>
+                    <td><strong>{formatInr(rec.amount)}</strong></td>
+                    <td>{formatAdminPaymentMethod(rec.payment_method)}</td>
+                    <td>{String(rec.payment_date || "").slice(0, 10) || "—"}</td>
+                    <td><code>{rec.reference_number || "—"}</code></td>
+                    <td><small>{rec.notes || "—"}</small></td>
+                    <td><small>{rec.recorded_by_name || "—"}</small></td>
+                    <td style={{ textTransform: "capitalize" }}>{rec.recorded_by_role || "—"}</td>
+                  </tr>
+                ))}
+                {records.length === 0 && (
+                  <tr>
+                    <td colSpan={8} className="text-muted">
+                      No payment or refund entries recorded for this booking yet.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+function AdminKycReviewSection({
+  onReviewed,
+  onToast,
+}: {
+  onReviewed: () => Promise<void>;
+  onToast: (text: string, tone?: "info" | "error") => void;
+}) {
+  const [submissions, setSubmissions] = useState<any[]>([]);
+  const [digilockerReadiness, setDigilockerReadiness] = useState<{
+    configured: boolean;
+    sandboxReady: boolean;
+    environment: string;
+    status: string;
+    autoApprovalEnabled: boolean;
+  } | null>(null);
+  const [statusFilter, setStatusFilter] = useState("all");
+  const [loading, setLoading] = useState(true);
+  const [selectedDetail, setSelectedDetail] = useState<{
+    profile: any;
+    documents: any[];
+    auditLogs: any[];
+  } | null>(null);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [detailError, setDetailError] = useState<string | null>(null);
+  const [activeProfileId, setActiveProfileId] = useState<string | null>(null);
+  const [decisionNotes, setDecisionNotes] = useState("");
+  const [submittingDecision, setSubmittingDecision] = useState(false);
+
+  const loadQueue = useCallback(async () => {
+    setLoading(true);
+    try {
+      const qs = statusFilter !== "all" ? `?status=${encodeURIComponent(statusFilter)}` : "";
+      const res = await fetch(`/api/admin/kyc${qs}`, { credentials: "include" });
+      const data = await res.json().catch(() => null);
+      if (res.ok && Array.isArray(data?.submissions)) {
+        setSubmissions(data.submissions);
+      }
+      if (res.ok && data?.digilockerReadiness) {
+        setDigilockerReadiness(data.digilockerReadiness);
+      }
+    } finally {
+      setLoading(false);
+    }
+  }, [statusFilter]);
+
+  useEffect(() => {
+    loadQueue();
+  }, [loadQueue]);
+
+  async function openDetail(profileId: string) {
+    setActiveProfileId(profileId);
+    setDetailLoading(true);
+    setDetailError(null);
+    setDecisionNotes("");
+    try {
+      const res = await fetch(`/api/admin/kyc/${encodeURIComponent(profileId)}`, { credentials: "include" });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        const msg = data?.error || "Unable to load KYC submission details.";
+        setDetailError(msg);
+        onToast(msg, "error");
+        return;
+      }
+      setSelectedDetail({
+        profile: data.profile,
+        documents: Array.isArray(data.documents) ? data.documents : [],
+        auditLogs: Array.isArray(data.auditLogs) ? data.auditLogs : [],
+      });
+    } catch {
+      const msg = "Network error while loading KYC details and audit history.";
+      setDetailError(msg);
+      onToast(msg, "error");
+    } finally {
+      setDetailLoading(false);
+    }
+  }
+
+  async function submitReview(decision: "approved" | "rejected" | "reverification_required") {
+    if (!selectedDetail?.profile?.id || submittingDecision) return;
+    if ((decision === "rejected" || decision === "reverification_required") && !decisionNotes.trim()) {
+      onToast("Please enter a reason in the review notes before rejecting or requesting re-verification.", "error");
+      return;
+    }
+    setSubmittingDecision(true);
+    try {
+      const res = await fetch(`/api/admin/kyc/${encodeURIComponent(selectedDetail.profile.id)}/review`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({
+          decision,
+          review_notes: decisionNotes.trim() || undefined,
+          rejection_reason: decision === "approved" ? undefined : decisionNotes.trim(),
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        onToast(data?.error || "Unable to save KYC review decision.", "error");
+        return;
+      }
+      onToast(`KYC submission marked as ${decision.replace(/_/g, " ")}.`);
+      setSelectedDetail(null);
+      await loadQueue();
+      await onReviewed();
+    } finally {
+      setSubmittingDecision(false);
+    }
+  }
+
+  return (
+    <div className="dash-card">
+      <div className="dash-card-header">
+        <div>
+          <h3>Customer KYC Review Queue ({submissions.length})</h3>
+          <p className="text-muted">
+            Review encrypted private customer documents and approve or reject verification. Every document view and decision is audit-logged.
+          </p>
+        </div>
+        <select
+          className="admin-filter-select"
+          onChange={(e) => setStatusFilter(e.target.value)}
+          value={statusFilter}
+        >
+          <option value="all">All Statuses</option>
+          <option value="pending_review">Pending Review</option>
+          <option value="approved">Approved</option>
+          <option value="rejected">Rejected</option>
+          <option value="reverification_required">Re-verification Required</option>
+          <option value="draft">Draft</option>
+        </select>
+      </div>
+
+      {digilockerReadiness && (
+        <div
+          className="dash-note-box"
+          style={{
+            marginTop: "0.75rem",
+            marginBottom: "0.5rem",
+            justifyContent: "space-between",
+            alignItems: "center",
+            flexWrap: "wrap",
+            gap: "0.5rem",
+          }}
+        >
+          <span style={{ fontSize: "0.84rem" }}>
+            <strong>DigiLocker Integration:</strong>{" "}
+            {digilockerReadiness.configured ? "Configured" : "Not Configured"} ·{" "}
+            <strong>Sandbox Readiness:</strong>{" "}
+            {digilockerReadiness.sandboxReady ? "Ready" : "Not Ready"}
+          </span>
+          <span className="text-muted" style={{ fontSize: "0.8rem" }}>
+            Manual Admin Review Required · Auto-Approval Disabled
+          </span>
+        </div>
+      )}
+
+      {loading ? (
+        <p className="text-muted" style={{ padding: "1rem 0" }}>Loading KYC submissions…</p>
+      ) : (
+        <div className="dash-table-wrap">
+          <table className="dash-table">
+            <thead>
+              <tr>
+                <th>Customer</th>
+                <th>Type</th>
+                <th>Status</th>
+                <th>Docs</th>
+                <th>Submitted</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody>
+              {submissions.map((s) => (
+                <tr key={s.id}>
+                  <td>
+                    <strong>{s.full_legal_name || s.account_name}</strong>
+                    <br />
+                    <small className="text-muted">{s.account_email}</small>
+                  </td>
+                  <td style={{ textTransform: "capitalize" }}>{s.customer_type}</td>
+                  <td>
+                    <span className={`status-badge status-${s.status === "approved" ? "completed" : s.status === "pending_review" ? "pending" : "cancelled"}`}>
+                      {String(s.status).replace(/_/g, " ")}
+                    </span>
+                  </td>
+                  <td>{s.document_count}</td>
+                  <td>{s.submitted_at ? String(s.submitted_at).slice(0, 10) : "—"}</td>
+                  <td>
+                    <button
+                      className="dash-action-btn"
+                      disabled={detailLoading}
+                      onClick={() => openDetail(s.id)}
+                      type="button"
+                    >
+                      Review
+                    </button>
+                  </td>
+                </tr>
+              ))}
+              {submissions.length === 0 && (
+                <tr>
+                  <td colSpan={6} className="text-muted">No customer KYC submissions found.</td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {selectedDetail && (
+        <div
+          className="modal-backdrop"
+          onClick={() => setSelectedDetail(null)}
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="modal-dialog modal-dialog--wide" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <div>
+                <h3>KYC Review · {selectedDetail.profile.full_legal_name || selectedDetail.profile.account_name}</h3>
+                <p className="text-muted" style={{ margin: "0.2rem 0 0", fontSize: "0.82rem" }}>
+                  {selectedDetail.profile.account_email} · {selectedDetail.profile.customer_type} · Status:{" "}
+                  <strong>{String(selectedDetail.profile.status).replace(/_/g, " ")}</strong>
+                </p>
+              </div>
+              <button aria-label="Close KYC modal" className="modal-close-btn" onClick={() => setSelectedDetail(null)} type="button">
+                ×
+              </button>
+            </div>
+
+            <div className="admin-detail-grid" style={{ marginBottom: "1rem" }}>
+              <div className="admin-detail-item">
+                <span>Date of Birth</span>
+                <strong>{selectedDetail.profile.date_of_birth || "—"}</strong>
+              </div>
+              <div className="admin-detail-item">
+                <span>Mobile / Nationality</span>
+                <strong>
+                  {selectedDetail.profile.mobile_number || "—"} · {selectedDetail.profile.nationality || "—"}
+                </strong>
+              </div>
+              <div className="admin-detail-item">
+                <span>DL Last 4 / Expiry</span>
+                <strong>
+                  {selectedDetail.profile.dl_number_last4 ? `••••${selectedDetail.profile.dl_number_last4}` : "—"} ·{" "}
+                  {selectedDetail.profile.dl_expiry_date || "—"}
+                </strong>
+              </div>
+              <div className="admin-detail-item">
+                <span>ID / Passport Last 4</span>
+                <strong>
+                  {selectedDetail.profile.identity_last4
+                    ? `ID ••••${selectedDetail.profile.identity_last4}`
+                    : selectedDetail.profile.passport_number_last4
+                      ? `Passport ••••${selectedDetail.profile.passport_number_last4}`
+                      : "—"}
+                </strong>
+              </div>
+              <div className="admin-detail-item">
+                <span>Verification Source</span>
+                <strong>
+                  {selectedDetail.profile.digilocker_verified
+                    ? "Official DigiLocker"
+                    : selectedDetail.profile.identity_method === "passport"
+                      ? "International Passport Upload"
+                      : "Manual Customer Upload"}
+                </strong>
+              </div>
+              {selectedDetail.profile.digilocker_verified && (
+                <div className="admin-detail-item">
+                  <span>DigiLocker Consent &amp; Timestamp</span>
+                  <strong>
+                    {selectedDetail.profile.digilocker_consent_id || "Consent Recorded"} ·{" "}
+                    {selectedDetail.profile.digilocker_verified_at
+                      ? String(selectedDetail.profile.digilocker_verified_at).slice(0, 19).replace("T", " ")
+                      : "—"}
+                  </strong>
+                </div>
+              )}
+              <div className="admin-detail-item admin-detail-item--full">
+                <span>Residential Address</span>
+                <strong>{selectedDetail.profile.residential_address || "—"}</strong>
+              </div>
+            </div>
+
+            <h4 style={{ margin: "0 0 0.5rem" }}>Private Encrypted Documents ({selectedDetail.documents.length})</h4>
+            <div className="dash-table-wrap" style={{ marginBottom: "1rem" }}>
+              <table className="dash-table">
+                <thead>
+                  <tr>
+                    <th>Document Type</th>
+                    <th>Source</th>
+                    <th>Type</th>
+                    <th>Size</th>
+                    <th>Uploaded</th>
+                    <th>Secure View</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {selectedDetail.documents.map((doc) => (
+                    <tr key={doc.id}>
+                      <td><strong>{String(doc.document_type).replace(/_/g, " ")}</strong></td>
+                      <td>
+                        <span className="badge-tag">
+                          {doc.verification_source === "digilocker" ? "DigiLocker" : "Customer Upload"}
+                        </span>
+                      </td>
+                      <td>{doc.mime_type}</td>
+                      <td>{Math.max(1, Math.round(Number(doc.file_size_bytes || 0) / 1024))} KB</td>
+                      <td>{String(doc.uploaded_at).slice(0, 10)}</td>
+                      <td>
+                        <a
+                          className="dash-action-btn"
+                          href={`/api/admin/kyc/documents/${encodeURIComponent(doc.id)}/view`}
+                          rel="noopener noreferrer"
+                          target="_blank"
+                        >
+                          View Private File
+                        </a>
+                      </td>
+                    </tr>
+                  ))}
+                  {selectedDetail.documents.length === 0 && (
+                    <tr>
+                      <td colSpan={6} className="text-muted">No documents uploaded yet.</td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+
+            {(() => {
+              const timelineState = resolveKycAuditTimelineState({
+                loading: detailLoading,
+                error: detailError,
+                rawLogs: selectedDetail.auditLogs,
+              });
+              return (
+                <div style={{ marginBottom: "1rem" }}>
+                  <h4 style={{ margin: "0 0 0.5rem" }}>
+                    KYC Audit Timeline
+                    {timelineState.kind === "ready" ? ` (${timelineState.entries.length})` : ""}
+                  </h4>
+                  {timelineState.kind === "loading" && (
+                    <p className="text-muted" style={{ margin: "0.35rem 0" }}>
+                      Loading KYC audit history…
+                    </p>
+                  )}
+                  {timelineState.kind === "error" && (
+                    <div
+                      className="doorstep-status doorstep-status--error"
+                      role="alert"
+                      style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.75rem" }}
+                    >
+                      <span>{timelineState.message}</span>
+                      {activeProfileId && (
+                        <button
+                          className="dash-action-btn"
+                          onClick={() => openDetail(activeProfileId)}
+                          type="button"
+                        >
+                          Retry
+                        </button>
+                      )}
+                    </div>
+                  )}
+                  {timelineState.kind === "empty" && (
+                    <p className="text-muted" style={{ margin: "0.35rem 0" }}>
+                      {timelineState.message}
+                    </p>
+                  )}
+                  {timelineState.kind === "ready" && (
+                    <div className="dash-table-wrap" style={{ maxHeight: "220px", overflowY: "auto" }}>
+                      <table className="dash-table">
+                        <thead>
+                          <tr>
+                            <th>Event</th>
+                            <th>Actor</th>
+                            <th>Details</th>
+                            <th>Date &amp; Time</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {timelineState.entries.map((entry) => (
+                            <tr key={entry.id}>
+                              <td>
+                                <strong>{entry.actionLabel}</strong>
+                                {entry.outcome && (
+                                  <span className="badge-tag" style={{ marginLeft: "0.45rem", textTransform: "capitalize" }}>
+                                    {entry.outcome}
+                                  </span>
+                                )}
+                              </td>
+                              <td>
+                                <span className="badge-tag">{entry.actorRoleLabel}</span>
+                              </td>
+                              <td className="text-muted">{entry.summary || "—"}</td>
+                              <td style={{ whiteSpace: "nowrap", fontSize: "0.82rem" }}>{entry.formattedTimestamp}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
+
+            <div className="admin-ledger-field" style={{ marginBottom: "1rem" }}>
+              <label className="admin-ledger-label" htmlFor="admin-kyc-notes">
+                Review Notes / Rejection Reason (required for Reject or Re-verify)
+              </label>
+              <textarea
+                className="admin-ledger-input admin-ledger-textarea"
+                id="admin-kyc-notes"
+                onChange={(e) => setDecisionNotes(e.target.value)}
+                placeholder="Enter verification note or clear reason for rejection..."
+                rows={2}
+                value={decisionNotes}
+              />
+            </div>
+
+            <div style={{ display: "flex", gap: "0.65rem", justifyContent: "flex-end", flexWrap: "wrap" }}>
+              <button
+                className="button button--outline button--sm"
+                disabled={submittingDecision}
+                onClick={() => submitReview("reverification_required")}
+                type="button"
+              >
+                Request Re-verification
+              </button>
+              <button
+                className="button button--outline button--sm"
+                disabled={submittingDecision}
+                onClick={() => submitReview("rejected")}
+                type="button"
+              >
+                Reject KYC
+              </button>
+              <button
+                className="button button--navy button--sm"
+                disabled={submittingDecision}
+                onClick={() => submitReview("approved")}
+                type="button"
+              >
+                {submittingDecision ? "Saving…" : "Approve & Mark Verified"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
   );
 }

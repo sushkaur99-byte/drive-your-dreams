@@ -19,7 +19,12 @@ ALTER TABLE vendors ADD COLUMN IF NOT EXISTS pan_number_last4 VARCHAR(4);
 
 DO $$
 BEGIN
-    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_vendors_commission_rate') THEN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'chk_vendors_commission_rate'
+          AND conrelid = 'public.vendors'::regclass
+    ) THEN
         ALTER TABLE vendors
             ADD CONSTRAINT chk_vendors_commission_rate
             CHECK (commission_rate_percent >= 0 AND commission_rate_percent <= 100);

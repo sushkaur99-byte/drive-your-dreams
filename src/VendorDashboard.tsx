@@ -85,6 +85,8 @@ type VendorVehicle = {
   gross_revenue?: number;
 };
 
+type CanonicalPaymentStatus = "pending" | "partially_paid" | "paid" | "refunded";
+
 type VendorBooking = {
   id: string;
   booking_reference: string;
@@ -100,11 +102,41 @@ type VendorBooking = {
   return_time: string;
   rental_days: number;
   included_km: number;
-  total_rental_payable: number;
+  total_rental_payable: number | string;
+  total_paid?: number | string | null;
+  total_refunded?: number | string | null;
+  net_paid?: number | string | null;
+  balance_due?: number | string | null;
   platform_commission: number;
-  vendor_net_amount: number;
+  vendor_net_amount: number | string;
   status: string;
-  payment_status: string;
+  payment_status: CanonicalPaymentStatus | string;
+  created_at: string;
+};
+
+type VendorPaymentSummary = {
+  booking_id: string;
+  booking_reference: string;
+  booking_status: string;
+  payment_status: CanonicalPaymentStatus | string;
+  total_rental_payable: number | string;
+  total_paid: number | string;
+  total_refunded: number | string;
+  net_paid: number | string;
+  balance_due: number | string;
+};
+
+type VendorPaymentRecord = {
+  id: string;
+  booking_id: string;
+  entry_type: "payment" | "refund";
+  amount: number | string;
+  payment_method: "cash" | "upi" | "bank_transfer" | "card_offline" | "other" | string;
+  payment_date: string;
+  reference_number?: string | null;
+  notes?: string | null;
+  recorded_by_role: "vendor" | "admin" | string;
+  recorded_by_name?: string | null;
   created_at: string;
 };
 
@@ -125,6 +157,10 @@ type VendorEarnings = {
   commissionRatePercent: number;
   vendorSharePercent: number;
   grossRentalRevenue: number;
+  totalPaymentsRecorded: number;
+  totalRefundsRecorded: number;
+  netPaymentsReceived: number;
+  outstandingCustomerBalance: number;
   realizedRevenue: number;
   platformCommission: number;
   netVendorEarnings: number;
@@ -142,12 +178,53 @@ type VendorEarnings = {
     is_published: boolean;
     trips: number;
     gross_revenue: number;
+    net_payments_received?: number;
     net_earnings: number;
   }>;
   payouts: VendorPayout[];
 };
 
-const inr = (n: number) => `₹${new Intl.NumberFormat("en-IN").format(Math.round(Number(n) || 0))}`;
+const inr = (n: number | string | null | undefined) => {
+  const num = Number(n ?? 0);
+  const safe = Number.isFinite(num) ? num : 0;
+  return `₹${new Intl.NumberFormat("en-IN", { maximumFractionDigits: 2 }).format(safe)}`;
+};
+
+function formatVendorPaymentStatus(status?: string | null): string {
+  switch (String(status || "pending").toLowerCase()) {
+    case "paid":
+      return "Paid";
+    case "partially_paid":
+      return "Partially Paid";
+    case "refunded":
+      return "Refunded";
+    default:
+      return "Pending";
+  }
+}
+
+function formatVendorPaymentMethod(method?: string | null): string {
+  switch (String(method || "").toLowerCase()) {
+    case "cash":
+      return "Cash";
+    case "upi":
+      return "UPI";
+    case "bank_transfer":
+      return "Bank Transfer";
+    case "card_offline":
+      return "Card (Offline)";
+    default:
+      return "Other";
+  }
+}
+
+function getTodayIsoDate(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, "0");
+  const d = String(now.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
 
 const fmtDate = (d?: string | null) => {
   if (!d) return "—";
@@ -203,6 +280,7 @@ export function VendorDashboard({ onOpenLogin }: { onOpenLogin?: () => void }) {
     pan_number_last4: "",
   });
   const [savingProfile, setSavingProfile] = useState(false);
+  const [paymentBooking, setPaymentBooking] = useState<VendorBooking | null>(null);
 
   const flash = useCallback((tone: "success" | "error", text: string) => {
     setNotice({ tone, text });
@@ -404,73 +482,128 @@ export function VendorDashboard({ onOpenLogin }: { onOpenLogin?: () => void }) {
   // Authenticated customer who has not yet applied as a Vendor Partner
   if (!vendor) {
     return (
-      <div className="dash-auth-gate">
-        <div className="dash-auth-gate-card" style={{ maxWidth: "560px", textAlign: "left" }}>
-          <span className="dash-eyebrow">DRIVE YOUR DREAMS · ATTACH YOUR VEHICLE</span>
-          <h1 style={{ marginTop: "0.35rem" }}>Become a Verified Fleet Partner</h1>
-          <p className="text-muted" style={{ marginBottom: "1.25rem" }}>
-            Submit your fleet details below. Once approved by the Drive Your Dreams admin desk, you can list your
-            vehicles, upload RC/insurance documents, and earn transparent revenue share on every completed trip.
-          </p>
+      <div className="dash-auth-gate vendor-apply-gate">
+        <div className="dash-auth-gate-card vendor-apply-card">
+          <div className="vendor-apply-header">
+            <span className="dash-eyebrow vendor-apply-eyebrow">DRIVE YOUR DREAMS · ATTACH YOUR VEHICLE</span>
+            <h1 className="vendor-apply-title">Become a Verified Fleet Partner</h1>
+            <p className="vendor-apply-subtitle">
+              Submit your fleet details below. Once approved by the Drive Your Dreams admin desk, you can list your
+              vehicles, upload RC/insurance documents, and earn transparent revenue share on every completed trip.
+            </p>
+            <div className="vendor-apply-account-meta">
+              <span>
+                Signed in as <strong>{user.email}</strong> ({user.role})
+              </span>
+            </div>
+          </div>
+
           {notice && (
-            <div className={`doorstep-status doorstep-status--${notice.tone}`} role="status" style={{ marginBottom: "1rem" }}>
+            <div
+              className={`doorstep-status doorstep-status--${notice.tone} vendor-apply-notice`}
+              role="status"
+            >
               {notice.text}
             </div>
           )}
-          <form className="dash-form" onSubmit={handleApplyVendor}>
-            <div className="dash-form-row">
-              <label>
-                <span>Business / Fleet Name *</span>
+
+          <form className="vendor-apply-form" onSubmit={handleApplyVendor}>
+            <div className="vendor-apply-grid">
+              <div className="vendor-apply-field">
+                <label className="vendor-apply-label" htmlFor="vendor-apply-business">
+                  Business / Fleet Name <span aria-hidden="true" className="vendor-apply-required">*</span>
+                </label>
                 <input
+                  className="vendor-apply-input"
+                  disabled={applying}
+                  id="vendor-apply-business"
                   onChange={(e) => setApplyBusiness(e.target.value)}
                   placeholder="e.g. Awadh Prestige Motors"
                   required
+                  type="text"
                   value={applyBusiness}
                 />
-              </label>
-              <label>
-                <span>Owner Full Name *</span>
+              </div>
+
+              <div className="vendor-apply-field">
+                <label className="vendor-apply-label" htmlFor="vendor-apply-owner">
+                  Owner Full Name <span aria-hidden="true" className="vendor-apply-required">*</span>
+                </label>
                 <input
+                  className="vendor-apply-input"
+                  disabled={applying}
+                  id="vendor-apply-owner"
                   onChange={(e) => setApplyOwner(e.target.value)}
                   placeholder="Your full name"
                   required
+                  type="text"
                   value={applyOwner}
                 />
-              </label>
-            </div>
-            <div className="dash-form-row">
-              <label>
-                <span>Mobile Number *</span>
+              </div>
+
+              <div className="vendor-apply-field">
+                <label className="vendor-apply-label" htmlFor="vendor-apply-phone">
+                  Mobile Number <span aria-hidden="true" className="vendor-apply-required">*</span>
+                </label>
                 <input
+                  className="vendor-apply-input"
+                  disabled={applying}
+                  id="vendor-apply-phone"
                   onChange={(e) => setApplyPhone(e.target.value)}
                   placeholder="+91 98765 43210"
                   required
+                  type="tel"
                   value={applyPhone}
                 />
-              </label>
-              <label>
-                <span>City</span>
-                <input onChange={(e) => setApplyCity(e.target.value)} value={applyCity} />
-              </label>
+              </div>
+
+              <div className="vendor-apply-field">
+                <label className="vendor-apply-label" htmlFor="vendor-apply-city">
+                  City
+                </label>
+                <input
+                  className="vendor-apply-input"
+                  disabled={applying}
+                  id="vendor-apply-city"
+                  onChange={(e) => setApplyCity(e.target.value)}
+                  placeholder="Lucknow"
+                  type="text"
+                  value={applyCity}
+                />
+              </div>
+
+              <div className="vendor-apply-field vendor-apply-field--full">
+                <label className="vendor-apply-label" htmlFor="vendor-apply-hub">
+                  Operating Hub / Area
+                </label>
+                <input
+                  className="vendor-apply-input"
+                  disabled={applying}
+                  id="vendor-apply-hub"
+                  onChange={(e) => setApplyHub(e.target.value)}
+                  placeholder="e.g. Gomti Nagar & Amausi Airport"
+                  type="text"
+                  value={applyHub}
+                />
+              </div>
             </div>
-            <label>
-              <span>Operating Hub / Area</span>
-              <input
-                onChange={(e) => setApplyHub(e.target.value)}
-                placeholder="e.g. Gomti Nagar & Amausi Airport"
-                value={applyHub}
-              />
-            </label>
-            <div className="dash-auth-gate-actions" style={{ justifyContent: "flex-start", marginTop: "1rem" }}>
-              <button className="button button--navy" disabled={applying} type="submit">
+
+            <div className="vendor-apply-actions">
+              <button
+                className="button button--navy vendor-apply-submit"
+                disabled={applying}
+                type="submit"
+              >
                 {applying ? "Submitting Application…" : "Submit Partner Application"}
               </button>
-              <Link className="button button--outline" to="/dashboard">
-                Customer Dashboard
-              </Link>
-              <Link className="button button--outline" to="/">
-                Website
-              </Link>
+              <div className="vendor-apply-nav-row">
+                <Link className="button button--outline vendor-apply-nav-btn" to="/dashboard">
+                  Customer Dashboard
+                </Link>
+                <Link className="button button--outline vendor-apply-nav-btn" to="/">
+                  Website
+                </Link>
+              </div>
             </div>
           </form>
         </div>
@@ -885,45 +1018,82 @@ export function VendorDashboard({ onOpenLogin }: { onOpenLogin?: () => void }) {
                       <th>Trip Window</th>
                       <th>Hub / Route</th>
                       <th>Status</th>
+                      <th>Payment Status</th>
+                      <th>Received / Balance</th>
                       <th>Your Share</th>
+                      <th>Payments</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {filteredBookings.map((b) => (
-                      <tr key={b.id}>
-                        <td><code>{b.booking_reference}</code></td>
-                        <td>
-                          <strong>{b.vehicle_name}</strong>
-                          <br />
-                          <small className="text-muted">{b.registration_number}</small>
-                        </td>
-                        <td>{b.guest_label}</td>
-                        <td>
-                          {fmtDate(b.pickup_date)} → {fmtDate(b.return_date)}
-                          <br />
-                          <small className="text-muted">{b.rental_days} day(s) · {b.pickup_time}</small>
-                        </td>
-                        <td>
-                          <small>
-                            {b.pickup_location}
-                            {b.drop_location && b.drop_location !== "Same as Pickup Location"
-                              ? ` → ${b.drop_location}`
-                              : ""}
-                          </small>
-                        </td>
-                        <td>
-                          <span className={`status-badge status-${b.status}`}>{b.status}</span>
-                        </td>
-                        <td>
-                          <strong>{inr(b.vendor_net_amount)}</strong>
-                          <br />
-                          <small className="text-muted">Gross: {inr(b.total_rental_payable)}</small>
-                        </td>
-                      </tr>
-                    ))}
+                    {filteredBookings.map((b) => {
+                      const payable = Number(b.total_rental_payable ?? 0);
+                      const totalPaid = Number(b.total_paid ?? 0);
+                      const totalRefunded = Number(b.total_refunded ?? 0);
+                      const netPaid =
+                        b.net_paid !== undefined && b.net_paid !== null
+                          ? Number(b.net_paid)
+                          : Math.max(0, totalPaid - totalRefunded);
+                      const balanceDue =
+                        b.balance_due !== undefined && b.balance_due !== null
+                          ? Number(b.balance_due)
+                          : Math.max(0, payable - totalPaid + totalRefunded);
+                      const isCancelled = b.status === "cancelled";
+
+                      return (
+                        <tr key={b.id}>
+                          <td><code>{b.booking_reference}</code></td>
+                          <td>
+                            <strong>{b.vehicle_name}</strong>
+                            <br />
+                            <small className="text-muted">{b.registration_number}</small>
+                          </td>
+                          <td>{b.guest_label}</td>
+                          <td>
+                            {fmtDate(b.pickup_date)} → {fmtDate(b.return_date)}
+                            <br />
+                            <small className="text-muted">{b.rental_days} day(s) · {b.pickup_time}</small>
+                          </td>
+                          <td>
+                            <small>
+                              {b.pickup_location}
+                              {b.drop_location && b.drop_location !== "Same as Pickup Location"
+                                ? ` → ${b.drop_location}`
+                                : ""}
+                            </small>
+                          </td>
+                          <td>
+                            <span className={`status-badge status-${b.status}`}>{b.status}</span>
+                          </td>
+                          <td>
+                            <span className="badge-tag">{formatVendorPaymentStatus(b.payment_status)}</span>
+                          </td>
+                          <td>
+                            <strong>{inr(netPaid)}</strong>
+                            <br />
+                            <small className="text-muted">
+                              Due: {isCancelled ? "—" : inr(balanceDue)}
+                            </small>
+                          </td>
+                          <td>
+                            <strong>{inr(b.vendor_net_amount)}</strong>
+                            <br />
+                            <small className="text-muted">Gross: {inr(payable)}</small>
+                          </td>
+                          <td>
+                            <button
+                              className="dash-action-btn"
+                              onClick={() => setPaymentBooking(b)}
+                              type="button"
+                            >
+                              Manage Payments
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
                     {filteredBookings.length === 0 && (
                       <tr>
-                        <td colSpan={7} className="text-muted">
+                        <td colSpan={10} className="text-muted">
                           No bookings found for your vehicles yet.
                         </td>
                       </tr>
@@ -948,33 +1118,62 @@ export function VendorDashboard({ onOpenLogin }: { onOpenLogin?: () => void }) {
             <div className="dash-card">
               <div className="dash-card-header">
                 <div>
-                  <h3>Financial Summary (Real Booking Ledger)</h3>
+                  <h3>Customer Payment Ledger (Direct to Owner)</h3>
                   <p className="text-muted">
-                    Partner Share: {earnings?.vendorSharePercent ?? 80}% · Platform Commission:{" "}
-                    {earnings?.commissionRatePercent ?? 20}%
+                    Amounts recorded as received directly from customers outside this website. The website does not collect or process customer payments.
                   </p>
                 </div>
               </div>
               <div className="dash-stats-summary-box">
                 <div className="summary-col">
-                  <span>Gross Rental Revenue</span>
-                  <strong>{inr(earnings?.grossRentalRevenue || 0)}</strong>
+                  <span>Gross Rental Booking Value</span>
+                  <strong>{inr(earnings?.grossRentalRevenue ?? 0)}</strong>
                 </div>
                 <div className="summary-col">
+                  <span>Payments Recorded from Customers</span>
+                  <strong>{inr(earnings?.totalPaymentsRecorded ?? 0)}</strong>
+                </div>
+                <div className="summary-col">
+                  <span>Refunds Recorded</span>
+                  <strong>{inr(earnings?.totalRefundsRecorded ?? 0)}</strong>
+                </div>
+                <div className="summary-col">
+                  <span>Net Payments After Refunds</span>
+                  <strong className="text-success">{inr(earnings?.netPaymentsReceived ?? 0)}</strong>
+                </div>
+                <div className="summary-col">
+                  <span>Outstanding Customer Balance</span>
+                  <strong>{inr(earnings?.outstandingCustomerBalance ?? 0)}</strong>
+                </div>
+              </div>
+            </div>
+
+            <div className="dash-card" style={{ marginTop: "1.25rem" }}>
+              <div className="dash-card-header">
+                <div>
+                  <h3>Commission &amp; Platform Payout Summary (Separate)</h3>
+                  <p className="text-muted">
+                    Partner Share: {earnings?.vendorSharePercent ?? 80}% · Platform Commission:{" "}
+                    {earnings?.commissionRatePercent ?? 20}% · Tracked separately from customer payment records.
+                  </p>
+                </div>
+              </div>
+              <div className="dash-stats-summary-box">
+                <div className="summary-col">
                   <span>Platform Commission ({earnings?.commissionRatePercent ?? 20}%)</span>
-                  <strong>{inr(earnings?.platformCommission || 0)}</strong>
+                  <strong>{inr(earnings?.platformCommission ?? 0)}</strong>
                 </div>
                 <div className="summary-col">
                   <span>Net Vendor Earnings</span>
-                  <strong>{inr(earnings?.netVendorEarnings || 0)}</strong>
+                  <strong>{inr(earnings?.netVendorEarnings ?? 0)}</strong>
                 </div>
                 <div className="summary-col">
-                  <span>Total Settled / Paid Out</span>
-                  <strong>{inr(earnings?.totalPaidOut || 0)}</strong>
+                  <span>Total Vendor Payouts Settled</span>
+                  <strong>{inr(earnings?.totalPaidOut ?? 0)}</strong>
                 </div>
                 <div className="summary-col">
-                  <span>Pending Payable Balance</span>
-                  <strong className="text-success">{inr(earnings?.pendingPayoutBalance || 0)}</strong>
+                  <span>Pending Vendor Payout Balance</span>
+                  <strong className="text-success">{inr(earnings?.pendingPayoutBalance ?? 0)}</strong>
                 </div>
               </div>
             </div>
@@ -1197,6 +1396,20 @@ export function VendorDashboard({ onOpenLogin }: { onOpenLogin?: () => void }) {
           />
         )}
       </AnimatePresence>
+      {/* VENDOR MANUAL PAYMENT LEDGER MODAL */}
+      <AnimatePresence>
+        {paymentBooking && (
+          <VendorPaymentLedgerModal
+            booking={paymentBooking}
+            canRecord={vendor?.status === "approved"}
+            onClose={() => setPaymentBooking(null)}
+            onRecorded={async (msg) => {
+              flash("success", msg);
+              await loadVendorData();
+            }}
+          />
+        )}
+      </AnimatePresence>
     </PortalShell>
   );
 }
@@ -1225,23 +1438,51 @@ function VendorVehicleModal({
   const [engine, setEngine] = useState(existing?.engine || "");
   const [mileage, setMileage] = useState(existing?.mileage || "");
   const [imagePrimary, setImagePrimary] = useState(existing?.image_primary || "");
-  const [rcDocUrl, setRcDocUrl] = useState(existing?.rc_document_url || "");
-  const [insuranceDocUrl, setInsuranceDocUrl] = useState(existing?.insurance_document_url || "");
+  const [privateDocs, setPrivateDocs] = useState<
+    Record<string, { id: string; document_type: string; mime_type: string; file_size_bytes: number }>
+  >({});
+  const [stagedDocs, setStagedDocs] = useState<Record<string, { name: string; dataUrl: string }>>({});
+  const [selectedFileNames, setSelectedFileNames] = useState<{
+    image: string;
+    rc: string;
+    insurance: string;
+    permit: string;
+  }>({ image: "", rc: "", insurance: "", permit: "" });
   const [uploadingField, setUploadingField] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  useEffect(() => {
+    if (!existing?.id) return;
+    let active = true;
+    fetch(`/api/vendor/vehicles/${encodeURIComponent(existing.id)}/documents`, { credentials: "include" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!active || !Array.isArray(data?.documents)) return;
+        const map: Record<string, { id: string; document_type: string; mime_type: string; file_size_bytes: number }> = {};
+        for (const doc of data.documents) {
+          map[doc.document_type] = doc;
+        }
+        setPrivateDocs(map);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [existing?.id]);
+
   const handleFileUpload = async (
     event: ChangeEvent<HTMLInputElement>,
-    field: "image" | "rc" | "insurance"
+    field: "image" | "rc" | "insurance" | "permit"
   ) => {
     const file = event.target.files?.[0];
     if (!file) return;
-    if (file.size > 5 * 1024 * 1024) {
-      setError("File must be 5 MB or smaller.");
+    if (file.size > 3 * 1024 * 1024) {
+      setError("File must be 3 MB or smaller.");
       return;
     }
     setError(null);
+    setSelectedFileNames((prev) => ({ ...prev, [field]: file.name }));
     setUploadingField(field);
     try {
       const dataUrl = await new Promise<string>((resolve, reject) => {
@@ -1250,20 +1491,40 @@ function VendorVehicleModal({
         reader.onerror = () => reject(new Error("Could not read file."));
         reader.readAsDataURL(file);
       });
-      const res = await fetch("/api/vendor/uploads", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        credentials: "include",
-        body: JSON.stringify({ filename: file.name, dataUrl }),
-      });
-      const data = await res.json().catch(() => null);
-      if (!res.ok || !data?.url) {
-        setError(data?.error || "Upload failed. Only JPG, PNG, WEBP, or PDF up to 5 MB are allowed.");
+
+      if (field === "image") {
+        const res = await fetch("/api/vendor/uploads", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          credentials: "include",
+          body: JSON.stringify({ filename: file.name, dataUrl }),
+        });
+        const data = await res.json().catch(() => null);
+        if (!res.ok || !data?.url) {
+          setError(data?.error || "Photo upload failed. Only JPG, PNG, or WEBP up to 3 MB are allowed.");
+          return;
+        }
+        setImagePrimary(data.url);
         return;
       }
-      if (field === "image") setImagePrimary(data.url);
-      if (field === "rc") setRcDocUrl(data.url);
-      if (field === "insurance") setInsuranceDocUrl(data.url);
+
+      // RC, Insurance, Permit/PUC -> private encrypted storage only (never public /uploads)
+      if (existing?.id) {
+        const res = await fetch(`/api/vendor/vehicles/${encodeURIComponent(existing.id)}/documents`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          credentials: "include",
+          body: JSON.stringify({ document_type: field, dataUrl }),
+        });
+        const data = await res.json().catch(() => null);
+        if (!res.ok || !data?.document) {
+          setError(data?.error || "Private document upload failed. Allowed: JPG, PNG, WEBP, or PDF up to 3 MB.");
+          return;
+        }
+        setPrivateDocs((prev) => ({ ...prev, [data.document.document_type]: data.document }));
+      } else {
+        setStagedDocs((prev) => ({ ...prev, [field]: { name: file.name, dataUrl } }));
+      }
     } catch {
       setError("Unable to upload file right now.");
     } finally {
@@ -1292,8 +1553,6 @@ function VendorVehicleModal({
         engine: engine.trim() || "2.0L Engine",
         mileage: mileage.trim() || "15 km/l",
         image_primary: imagePrimary.trim() || undefined,
-        rc_document_url: rcDocUrl.trim() || undefined,
-        insurance_document_url: insuranceDocUrl.trim() || undefined,
         resubmit: existing?.approval_status === "rejected",
       };
 
@@ -1311,6 +1570,24 @@ function VendorVehicleModal({
         setError(data?.error || "Could not save vehicle.");
         return;
       }
+
+      const savedVehicleId = existing?.id || data?.vehicle?.id;
+      if (savedVehicleId && Object.keys(stagedDocs).length > 0) {
+        for (const [docType, staged] of Object.entries(stagedDocs)) {
+          const docRes = await fetch(`/api/vendor/vehicles/${encodeURIComponent(savedVehicleId)}/documents`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            credentials: "include",
+            body: JSON.stringify({ document_type: docType, dataUrl: staged.dataUrl }),
+          });
+          if (!docRes.ok) {
+            const docErr = await docRes.json().catch(() => null);
+            setError(docErr?.error || `Vehicle saved, but uploading private ${docType.toUpperCase()} document failed.`);
+            return;
+          }
+        }
+      }
+
       await onSaved(
         existing
           ? "Vehicle updated and queued for Admin review before publishing."
@@ -1321,10 +1598,17 @@ function VendorVehicleModal({
     }
   };
 
+  const getFileDisplayName = (selectedName: string, urlValue: string) => {
+    if (selectedName) return selectedName;
+    if (!urlValue.trim()) return "";
+    const parts = urlValue.trim().split("/");
+    return parts[parts.length - 1] || "Attached file";
+  };
+
   return (
     <motion.div
       animate="animate"
-      className="platform-backdrop"
+      className="platform-backdrop vvm-backdrop"
       exit="exit"
       initial="initial"
       onClick={(e) => {
@@ -1334,205 +1618,801 @@ function VendorVehicleModal({
     >
       <motion.div
         animate="animate"
-        className="platform-dialog"
+        aria-labelledby="vvm-modal-title"
+        aria-modal="true"
+        className="vvm-dialog"
         exit="exit"
         initial="initial"
-        style={{ maxWidth: "680px", padding: "1.75rem" }}
+        role="dialog"
         variants={modalPanelVariants}
       >
-        <button aria-label="Close modal" className="platform-dialog-close" onClick={onClose} type="button">
-          ×
-        </button>
-        <h2 style={{ marginBottom: "0.35rem" }}>
-          {existing
-            ? existing.approval_status === "rejected"
-              ? `Edit & Resubmit ${existing.name}`
-              : `Edit ${existing.name}`
-            : "Submit New Vehicle for Approval"}
-        </h2>
-        <p className="text-muted" style={{ marginBottom: "1rem", fontSize: "0.9rem" }}>
-          All submitted vehicles remain hidden from public listings until verified and approved by the Drive Your Dreams admin desk.
-        </p>
-
-        {error && (
-          <div className="doorstep-status doorstep-status--error" role="alert" style={{ marginBottom: "0.9rem" }}>
-            {error}
+        <div className="vvm-header">
+          <div className="vvm-header-copy">
+            <span className="vvm-eyebrow">DRIVE YOUR DREAMS · PARTNER FLEET</span>
+            <h2 className="vvm-title" id="vvm-modal-title">
+              {existing
+                ? existing.approval_status === "rejected"
+                  ? `Edit & Resubmit ${existing.name}`
+                  : `Edit ${existing.name}`
+                : "Submit New Vehicle for Approval"}
+            </h2>
+            <p className="vvm-subtitle">
+              All submitted vehicles remain hidden from public listings until verified and approved by the Drive Your Dreams admin desk.
+            </p>
           </div>
-        )}
+          <button aria-label="Close modal" className="vvm-close-btn" onClick={onClose} type="button">
+            ×
+          </button>
+        </div>
 
-        <form className="dash-form" onSubmit={handleSubmit}>
-          <div className="dash-form-row">
-            <label>
-              <span>Vehicle Name *</span>
-              <input onChange={(e) => setName(e.target.value)} placeholder="e.g. Toyota Fortuner" required value={name} />
-            </label>
-            <label>
-              <span>Variant</span>
-              <input onChange={(e) => setVariant(e.target.value)} placeholder="e.g. Legender 4x2 AT" value={variant} />
-            </label>
-          </div>
-
-          <div className="dash-form-row">
-            <label>
-              <span>Registration Number</span>
-              <input
-                onChange={(e) => setRegistrationNumber(e.target.value.toUpperCase())}
-                placeholder="e.g. UP 32 NX 1008"
-                value={registrationNumber}
-              />
-            </label>
-            <label>
-              <span>Model Year *</span>
-              <input max={2027} min={2010} onChange={(e) => setYear(e.target.value)} required type="number" value={year} />
-            </label>
-          </div>
-
-          <div className="dash-form-row">
-            <label>
-              <span>Body Type</span>
-              <select onChange={(e) => setBodyType(e.target.value)} value={bodyType}>
-                <option value="SUV">SUV</option>
-                <option value="Sedan">Sedan</option>
-                <option value="Luxury">Luxury</option>
-                <option value="MUV">MUV</option>
-                <option value="Hatchback">Hatchback</option>
-              </select>
-            </label>
-            <label>
-              <span>Category</span>
-              <select onChange={(e) => setCategory(e.target.value)} value={category}>
-                <option value="Luxury">Luxury</option>
-                <option value="SUV & Family">SUV &amp; Family</option>
-                <option value="Sedans">Sedans</option>
-                <option value="Hatchbacks">Hatchbacks</option>
-              </select>
-            </label>
-          </div>
-
-          <div className="dash-form-row">
-            <label>
-              <span>Fuel</span>
-              <select onChange={(e) => setFuel(e.target.value)} value={fuel}>
-                <option value="Diesel">Diesel</option>
-                <option value="Petrol">Petrol</option>
-                <option value="Hybrid">Hybrid</option>
-                <option value="Electric">Electric</option>
-              </select>
-            </label>
-            <label>
-              <span>Transmission</span>
-              <select onChange={(e) => setTransmission(e.target.value)} value={transmission}>
-                <option value="Automatic">Automatic</option>
-                <option value="Manual">Manual</option>
-              </select>
-            </label>
-            <label>
-              <span>Seats</span>
-              <select onChange={(e) => setSeats(e.target.value)} value={seats}>
-                <option value="4">4</option>
-                <option value="5">5</option>
-                <option value="6">6</option>
-                <option value="7">7</option>
-              </select>
-            </label>
-          </div>
-
-          <div className="dash-form-row">
-            <label>
-              <span>Daily Rental Price (₹) *</span>
-              <input min={500} onChange={(e) => setDailyPrice(e.target.value)} required type="number" value={dailyPrice} />
-            </label>
-            <label>
-              <span>Included km / day</span>
-              <input min={50} onChange={(e) => setKmPerDay(e.target.value)} type="number" value={kmPerDay} />
-            </label>
-            <label>
-              <span>Extra km rate (₹)</span>
-              <input min={0} onChange={(e) => setExtraKmRate(e.target.value)} type="number" value={extraKmRate} />
-            </label>
-          </div>
-
-          <div className="dash-form-row">
-            <label>
-              <span>Engine</span>
-              <input onChange={(e) => setEngine(e.target.value)} placeholder="e.g. 2.8L Turbo Diesel" value={engine} />
-            </label>
-            <label>
-              <span>Mileage</span>
-              <input onChange={(e) => setMileage(e.target.value)} placeholder="e.g. 14 km/l" value={mileage} />
-            </label>
-          </div>
-
-          {/* Photo & Compliance Document Uploads */}
-          <div className="vendor-upload-group">
-            <label>
-              <span>Primary Vehicle Photograph (JPG/PNG/WEBP ≤ 5 MB)</span>
-              <div className="vendor-upload-row">
-                <input
-                  onChange={(e) => setImagePrimary(e.target.value)}
-                  placeholder="/uploads/... or https://..."
-                  value={imagePrimary}
-                />
-                <label className="dash-action-btn vendor-upload-btn">
-                  <Upload size={13} /> {uploadingField === "image" ? "Uploading…" : "Upload"}
-                  <input
-                    accept="image/jpeg,image/png,image/webp"
-                    hidden
-                    onChange={(e) => handleFileUpload(e, "image")}
-                    type="file"
-                  />
-                </label>
+        <form className="vvm-form" onSubmit={handleSubmit}>
+          <div className="vvm-body">
+            {error && (
+              <div className="doorstep-status doorstep-status--error vvm-error" role="alert">
+                {error}
               </div>
-            </label>
+            )}
 
-            <div className="dash-form-row">
-              <label>
-                <span>RC Document (PDF / Image)</span>
-                <div className="vendor-upload-row">
-                  <input onChange={(e) => setRcDocUrl(e.target.value)} placeholder="Optional RC link" value={rcDocUrl} />
-                  <label className="dash-action-btn vendor-upload-btn">
-                    <Upload size={13} /> {uploadingField === "rc" ? "…" : "Upload"}
-                    <input
-                      accept="image/jpeg,image/png,image/webp,application/pdf"
-                      hidden
-                      onChange={(e) => handleFileUpload(e, "rc")}
-                      type="file"
-                    />
+            {/* SECTION A — VEHICLE INFORMATION */}
+            <section className="vvm-section">
+              <div className="vvm-section-head">
+                <span className="vvm-section-badge">Section A</span>
+                <h3 className="vvm-section-title">Vehicle Information</h3>
+              </div>
+              <div className="vvm-grid vvm-grid--2">
+                <div className="vvm-field">
+                  <label className="vvm-label" htmlFor="vvm-name">
+                    Vehicle Name <span aria-hidden="true" className="vvm-required">*</span>
                   </label>
-                </div>
-              </label>
-
-              <label>
-                <span>Insurance Policy (PDF / Image)</span>
-                <div className="vendor-upload-row">
                   <input
-                    onChange={(e) => setInsuranceDocUrl(e.target.value)}
-                    placeholder="Optional insurance link"
-                    value={insuranceDocUrl}
+                    className="vvm-input"
+                    disabled={submitting}
+                    id="vvm-name"
+                    onChange={(e) => setName(e.target.value)}
+                    placeholder="e.g. Toyota Fortuner"
+                    required
+                    type="text"
+                    value={name}
                   />
-                  <label className="dash-action-btn vendor-upload-btn">
-                    <Upload size={13} /> {uploadingField === "insurance" ? "…" : "Upload"}
-                    <input
-                      accept="image/jpeg,image/png,image/webp,application/pdf"
-                      hidden
-                      onChange={(e) => handleFileUpload(e, "insurance")}
-                      type="file"
-                    />
-                  </label>
                 </div>
-              </label>
-            </div>
+
+                <div className="vvm-field">
+                  <label className="vvm-label" htmlFor="vvm-variant">
+                    Variant
+                  </label>
+                  <input
+                    className="vvm-input"
+                    disabled={submitting}
+                    id="vvm-variant"
+                    onChange={(e) => setVariant(e.target.value)}
+                    placeholder="e.g. Legender 4x2 AT"
+                    type="text"
+                    value={variant}
+                  />
+                </div>
+
+                <div className="vvm-field">
+                  <label className="vvm-label" htmlFor="vvm-reg">
+                    Registration Number
+                  </label>
+                  <input
+                    className="vvm-input"
+                    disabled={submitting}
+                    id="vvm-reg"
+                    onChange={(e) => setRegistrationNumber(e.target.value.toUpperCase())}
+                    placeholder="e.g. UP 32 NX 1008"
+                    type="text"
+                    value={registrationNumber}
+                  />
+                </div>
+
+                <div className="vvm-field">
+                  <label className="vvm-label" htmlFor="vvm-year">
+                    Model Year <span aria-hidden="true" className="vvm-required">*</span>
+                  </label>
+                  <input
+                    className="vvm-input"
+                    disabled={submitting}
+                    id="vvm-year"
+                    max={2027}
+                    min={2010}
+                    onChange={(e) => setYear(e.target.value)}
+                    required
+                    type="number"
+                    value={year}
+                  />
+                </div>
+
+                <div className="vvm-field">
+                  <label className="vvm-label" htmlFor="vvm-body-type">
+                    Body Type
+                  </label>
+                  <select
+                    className="vvm-input vvm-select"
+                    disabled={submitting}
+                    id="vvm-body-type"
+                    onChange={(e) => setBodyType(e.target.value)}
+                    value={bodyType}
+                  >
+                    <option value="SUV">SUV</option>
+                    <option value="Sedan">Sedan</option>
+                    <option value="Luxury">Luxury</option>
+                    <option value="MUV">MUV</option>
+                    <option value="Hatchback">Hatchback</option>
+                  </select>
+                </div>
+
+                <div className="vvm-field">
+                  <label className="vvm-label" htmlFor="vvm-category">
+                    Category
+                  </label>
+                  <select
+                    className="vvm-input vvm-select"
+                    disabled={submitting}
+                    id="vvm-category"
+                    onChange={(e) => setCategory(e.target.value)}
+                    value={category}
+                  >
+                    <option value="Luxury">Luxury</option>
+                    <option value="SUV & Family">SUV &amp; Family</option>
+                    <option value="Sedans">Sedans</option>
+                    <option value="Hatchbacks">Hatchbacks</option>
+                  </select>
+                </div>
+              </div>
+            </section>
+
+            {/* SECTION B — VEHICLE SPECIFICATIONS */}
+            <section className="vvm-section">
+              <div className="vvm-section-head">
+                <span className="vvm-section-badge">Section B</span>
+                <h3 className="vvm-section-title">Vehicle Specifications</h3>
+              </div>
+              <div className="vvm-grid vvm-grid--3">
+                <div className="vvm-field">
+                  <label className="vvm-label" htmlFor="vvm-fuel">
+                    Fuel
+                  </label>
+                  <select
+                    className="vvm-input vvm-select"
+                    disabled={submitting}
+                    id="vvm-fuel"
+                    onChange={(e) => setFuel(e.target.value)}
+                    value={fuel}
+                  >
+                    <option value="Diesel">Diesel</option>
+                    <option value="Petrol">Petrol</option>
+                    <option value="Hybrid">Hybrid</option>
+                    <option value="Electric">Electric</option>
+                  </select>
+                </div>
+
+                <div className="vvm-field">
+                  <label className="vvm-label" htmlFor="vvm-transmission">
+                    Transmission
+                  </label>
+                  <select
+                    className="vvm-input vvm-select"
+                    disabled={submitting}
+                    id="vvm-transmission"
+                    onChange={(e) => setTransmission(e.target.value)}
+                    value={transmission}
+                  >
+                    <option value="Automatic">Automatic</option>
+                    <option value="Manual">Manual</option>
+                  </select>
+                </div>
+
+                <div className="vvm-field">
+                  <label className="vvm-label" htmlFor="vvm-seats">
+                    Seats
+                  </label>
+                  <select
+                    className="vvm-input vvm-select"
+                    disabled={submitting}
+                    id="vvm-seats"
+                    onChange={(e) => setSeats(e.target.value)}
+                    value={seats}
+                  >
+                    <option value="4">4</option>
+                    <option value="5">5</option>
+                    <option value="6">6</option>
+                    <option value="7">7</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="vvm-grid vvm-grid--2 vvm-grid--spaced">
+                <div className="vvm-field">
+                  <label className="vvm-label" htmlFor="vvm-engine">
+                    Engine
+                  </label>
+                  <input
+                    className="vvm-input"
+                    disabled={submitting}
+                    id="vvm-engine"
+                    onChange={(e) => setEngine(e.target.value)}
+                    placeholder="e.g. 2.8L Turbo Diesel"
+                    type="text"
+                    value={engine}
+                  />
+                </div>
+
+                <div className="vvm-field">
+                  <label className="vvm-label" htmlFor="vvm-mileage">
+                    Mileage
+                  </label>
+                  <input
+                    className="vvm-input"
+                    disabled={submitting}
+                    id="vvm-mileage"
+                    onChange={(e) => setMileage(e.target.value)}
+                    placeholder="e.g. 14 km/l"
+                    type="text"
+                    value={mileage}
+                  />
+                </div>
+              </div>
+            </section>
+
+            {/* SECTION C — RENTAL PRICING */}
+            <section className="vvm-section">
+              <div className="vvm-section-head">
+                <span className="vvm-section-badge">Section C</span>
+                <h3 className="vvm-section-title">Rental Pricing</h3>
+              </div>
+              <div className="vvm-grid vvm-grid--3">
+                <div className="vvm-field">
+                  <label className="vvm-label" htmlFor="vvm-daily-price">
+                    Daily Rental Price (₹) <span aria-hidden="true" className="vvm-required">*</span>
+                  </label>
+                  <input
+                    className="vvm-input"
+                    disabled={submitting}
+                    id="vvm-daily-price"
+                    min={500}
+                    onChange={(e) => setDailyPrice(e.target.value)}
+                    required
+                    type="number"
+                    value={dailyPrice}
+                  />
+                </div>
+
+                <div className="vvm-field">
+                  <label className="vvm-label" htmlFor="vvm-km-day">
+                    Included KM per Day
+                  </label>
+                  <input
+                    className="vvm-input"
+                    disabled={submitting}
+                    id="vvm-km-day"
+                    min={50}
+                    onChange={(e) => setKmPerDay(e.target.value)}
+                    type="number"
+                    value={kmPerDay}
+                  />
+                </div>
+
+                <div className="vvm-field">
+                  <label className="vvm-label" htmlFor="vvm-extra-km">
+                    Extra KM Rate (₹)
+                  </label>
+                  <input
+                    className="vvm-input"
+                    disabled={submitting}
+                    id="vvm-extra-km"
+                    min={0}
+                    onChange={(e) => setExtraKmRate(e.target.value)}
+                    type="number"
+                    value={extraKmRate}
+                  />
+                </div>
+              </div>
+            </section>
+
+            {/* SECTION D — DOCUMENTS & PHOTOGRAPHS */}
+            <section className="vvm-section vvm-section--last">
+              <div className="vvm-section-head">
+                <span className="vvm-section-badge">Section D</span>
+                <h3 className="vvm-section-title">Documents &amp; Photographs</h3>
+              </div>
+
+              <div className="vvm-upload-stack">
+                <div className="vvm-upload-card">
+                  <div className="vvm-upload-card-top">
+                    <div className="vvm-upload-info">
+                      <label className="vvm-label" htmlFor="vvm-image-url">
+                        Primary Vehicle Photograph
+                      </label>
+                      <span className="vvm-upload-hint">JPG, PNG, or WEBP · Max 3 MB</span>
+                    </div>
+                    <label
+                      className={`vvm-upload-trigger ${uploadingField === "image" ? "is-uploading" : ""}`}
+                    >
+                      <Upload size={15} />
+                      <span>{uploadingField === "image" ? "Uploading…" : "Choose Photo"}</span>
+                      <input
+                        accept="image/jpeg,image/png,image/webp"
+                        disabled={submitting || uploadingField === "image"}
+                        hidden
+                        onChange={(e) => handleFileUpload(e, "image")}
+                        type="file"
+                      />
+                    </label>
+                  </div>
+                  {getFileDisplayName(selectedFileNames.image, imagePrimary) && (
+                    <div className="vvm-file-pill" title={getFileDisplayName(selectedFileNames.image, imagePrimary)}>
+                      <CheckCircle2 size={14} />
+                      <span>{getFileDisplayName(selectedFileNames.image, imagePrimary)}</span>
+                    </div>
+                  )}
+                  <input
+                    className="vvm-input vvm-input--compact"
+                    disabled={submitting}
+                    id="vvm-image-url"
+                    onChange={(e) => setImagePrimary(e.target.value)}
+                    placeholder="Uploaded path or image URL (/uploads/... or https://...)"
+                    type="text"
+                    value={imagePrimary}
+                  />
+                </div>
+
+                <div className="vvm-grid vvm-grid--2">
+                  {(
+                    [
+                      { key: "rc" as const, label: "RC Document (Private Encrypted)", btn: "Upload RC" },
+                      { key: "insurance" as const, label: "Insurance Policy (Private Encrypted)", btn: "Upload Policy" },
+                      { key: "permit" as const, label: "PUC / Permit Document (Private Encrypted)", btn: "Upload PUC/Permit" },
+                    ]
+                  ).map((slot) => {
+                    const savedDoc = privateDocs[slot.key];
+                    const staged = stagedDocs[slot.key];
+                    return (
+                      <div className="vvm-upload-card" key={slot.key}>
+                        <div className="vvm-upload-card-top">
+                          <div className="vvm-upload-info">
+                            <span className="vvm-label">{slot.label}</span>
+                            <span className="vvm-upload-hint">PDF, JPG, PNG, WEBP · Max 3 MB · No public URL</span>
+                          </div>
+                          <label
+                            className={`vvm-upload-trigger ${uploadingField === slot.key ? "is-uploading" : ""}`}
+                          >
+                            <Upload size={15} />
+                            <span>{uploadingField === slot.key ? "Encrypting…" : slot.btn}</span>
+                            <input
+                              accept="image/jpeg,image/png,image/webp,application/pdf"
+                              disabled={submitting || uploadingField === slot.key}
+                              hidden
+                              onChange={(e) => handleFileUpload(e, slot.key)}
+                              type="file"
+                            />
+                          </label>
+                        </div>
+                        {savedDoc ? (
+                          <div className="vvm-file-pill">
+                            <CheckCircle2 size={14} />
+                            <span>Encrypted on server</span>
+                            <a
+                              href={`/api/vendor/documents/${encodeURIComponent(savedDoc.id)}/view`}
+                              rel="noopener noreferrer"
+                              style={{ marginLeft: "auto", textDecoration: "underline" }}
+                              target="_blank"
+                            >
+                              View Private File
+                            </a>
+                          </div>
+                        ) : staged ? (
+                          <div className="vvm-file-pill" title={staged.name}>
+                            <CheckCircle2 size={14} />
+                            <span>Ready to encrypt on save: {staged.name}</span>
+                          </div>
+                        ) : selectedFileNames[slot.key] ? (
+                          <div className="vvm-file-pill">
+                            <CheckCircle2 size={14} />
+                            <span>{selectedFileNames[slot.key]}</span>
+                          </div>
+                        ) : null}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </section>
           </div>
 
-          <div style={{ display: "flex", gap: "0.75rem", justifyContent: "flex-end", marginTop: "1rem" }}>
-            <button className="button button--outline button--sm" onClick={onClose} type="button">
+          <div className="vvm-footer">
+            <button
+              className="button button--outline vvm-cancel-btn"
+              disabled={submitting}
+              onClick={onClose}
+              type="button"
+            >
               Cancel
             </button>
-            <button className="button button--navy button--sm" disabled={submitting || Boolean(uploadingField)} type="submit">
+            <button
+              className="button button--navy vvm-submit-btn"
+              disabled={submitting || Boolean(uploadingField)}
+              type="submit"
+            >
               {submitting ? "Submitting…" : existing ? "Save & Submit for Review" : "Submit for Approval"}
             </button>
           </div>
         </form>
+      </motion.div>
+    </motion.div>
+  );
+}
+
+function VendorPaymentLedgerModal({
+  booking,
+  canRecord,
+  onClose,
+  onRecorded,
+}: {
+  booking: VendorBooking;
+  canRecord: boolean;
+  onClose: () => void;
+  onRecorded: (message: string) => Promise<void>;
+}) {
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [summary, setSummary] = useState<VendorPaymentSummary | null>(null);
+  const [records, setRecords] = useState<VendorPaymentRecord[]>([]);
+
+  // Record Payment / Refund Form State
+  const [entryType, setEntryType] = useState<"payment" | "refund">("payment");
+  const [amountInput, setAmountInput] = useState("");
+  const [paymentMethod, setPaymentMethod] = useState<"cash" | "upi" | "bank_transfer" | "card_offline" | "other">("upi");
+  const [paymentDate, setPaymentDate] = useState(getTodayIsoDate());
+  const [referenceNumber, setReferenceNumber] = useState("");
+  const [notes, setNotes] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [formSuccess, setFormSuccess] = useState<string | null>(null);
+
+  const fetchLedger = useCallback(async () => {
+    setLoading(true);
+    setLoadError(null);
+    try {
+      const res = await fetch(`/api/vendor/bookings/${encodeURIComponent(booking.id)}/payments`, {
+        credentials: "include",
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        setLoadError(data?.error || "Unable to load payment records for this booking.");
+        setSummary(null);
+        setRecords([]);
+        return;
+      }
+      setSummary(data?.summary || null);
+      setRecords(Array.isArray(data?.records) ? data.records : []);
+    } catch {
+      setLoadError("Network error while loading payment records.");
+      setSummary(null);
+      setRecords([]);
+    } finally {
+      setLoading(false);
+    }
+  }, [booking.id]);
+
+  useEffect(() => {
+    fetchLedger();
+  }, [fetchLedger]);
+
+  async function handleSubmit(e: FormEvent) {
+    e.preventDefault();
+    if (!canRecord || submitting) return;
+    setFormError(null);
+    setFormSuccess(null);
+
+    const trimmedAmount = amountInput.trim();
+    if (!/^\d+(\.\d{1,2})?$/.test(trimmedAmount)) {
+      setFormError("Enter a valid positive INR amount with at most two decimal places.");
+      return;
+    }
+    const parsedAmount = Number(trimmedAmount);
+    if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
+      setFormError("Amount must be greater than ₹0.");
+      return;
+    }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(paymentDate)) {
+      setFormError("Please select a valid payment date.");
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const res = await fetch(`/api/vendor/bookings/${encodeURIComponent(booking.id)}/payments`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({
+          entry_type: entryType,
+          amount: parsedAmount,
+          payment_method: paymentMethod,
+          payment_date: paymentDate,
+          reference_number: referenceNumber.trim(),
+          notes: notes.trim(),
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        setFormError(data?.error || "Could not record this payment entry.");
+        return;
+      }
+
+      const msg =
+        entryType === "refund"
+          ? `Refund of ${inr(parsedAmount)} recorded for ${booking.booking_reference}.`
+          : `Payment of ${inr(parsedAmount)} recorded for ${booking.booking_reference}.`;
+      setFormSuccess(msg);
+      setAmountInput("");
+      setReferenceNumber("");
+      setNotes("");
+      await fetchLedger();
+      await onRecorded(msg);
+    } catch {
+      setFormError("Network error while recording entry. Please retry.");
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  const payable = Number(summary?.total_rental_payable ?? booking.total_rental_payable ?? 0);
+  const totalPaid = Number(summary?.total_paid ?? booking.total_paid ?? 0);
+  const totalRefunded = Number(summary?.total_refunded ?? booking.total_refunded ?? 0);
+  const netPaid = Number(summary?.net_paid ?? Math.max(0, totalPaid - totalRefunded));
+  const balanceDue = Number(summary?.balance_due ?? Math.max(0, payable - totalPaid + totalRefunded));
+  const isCancelled = (summary?.booking_status || booking.status) === "cancelled";
+
+  return (
+    <motion.div
+      animate="animate"
+      className="modal-backdrop"
+      exit="exit"
+      initial="initial"
+      onClick={onClose}
+      variants={modalBackdropVariants}
+    >
+      <motion.div
+        animate="animate"
+        className="modal-dialog modal-dialog--wide"
+        exit="exit"
+        initial="initial"
+        onClick={(e) => e.stopPropagation()}
+        variants={modalPanelVariants}
+      >
+        <div className="modal-header">
+          <div>
+            <h3>Payment Ledger · {booking.booking_reference}</h3>
+            <p className="text-muted" style={{ margin: "0.2rem 0 0", fontSize: "0.82rem" }}>
+              {booking.vehicle_name} ({booking.registration_number}) · Guest: {booking.guest_label}
+            </p>
+          </div>
+          <button aria-label="Close payment ledger" className="modal-close-btn" onClick={onClose} type="button">
+            ×
+          </button>
+        </div>
+
+        {loading ? (
+          <p className="text-muted" style={{ padding: "1.25rem 0" }}>
+            Loading payment summary and ledger history…
+          </p>
+        ) : loadError ? (
+          <div style={{ padding: "0.75rem 0" }}>
+            <p className="doorstep-status doorstep-status--error" role="alert">
+              {loadError}
+            </p>
+            <button
+              className="button button--outline button--sm"
+              onClick={fetchLedger}
+              style={{ marginTop: "0.75rem" }}
+              type="button"
+            >
+              Retry
+            </button>
+          </div>
+        ) : (
+          <>
+            <div className="dash-stats-summary-box" style={{ marginBottom: "1rem" }}>
+              <div className="summary-col">
+                <span>Total Rental Payable</span>
+                <strong>{inr(payable)}</strong>
+              </div>
+              <div className="summary-col">
+                <span>Payments Recorded</span>
+                <strong>{inr(totalPaid)}</strong>
+              </div>
+              <div className="summary-col">
+                <span>Refunds Recorded</span>
+                <strong>{inr(totalRefunded)}</strong>
+              </div>
+              <div className="summary-col">
+                <span>Net Paid</span>
+                <strong className="text-success">{inr(netPaid)}</strong>
+              </div>
+              <div className="summary-col">
+                <span>Outstanding Balance</span>
+                <strong>{isCancelled ? "—" : inr(balanceDue)}</strong>
+              </div>
+              <div className="summary-col">
+                <span>Payment Status</span>
+                <strong>{formatVendorPaymentStatus(summary?.payment_status ?? booking.payment_status)}</strong>
+              </div>
+            </div>
+
+            {canRecord ? (
+              <form
+                className="dash-form"
+                onSubmit={handleSubmit}
+                style={{
+                  marginBottom: "1.25rem",
+                  padding: "1rem",
+                  border: "1px solid var(--color-border)",
+                  borderRadius: "10px",
+                }}
+              >
+                <h4 style={{ margin: "0 0 0.25rem" }}>Record Direct Payment or Refund</h4>
+                <p className="text-muted" style={{ margin: "0 0 0.85rem", fontSize: "0.8rem" }}>
+                  Record a payment only after receiving it directly from the customer outside this website, or a refund
+                  only after issuing it. Entries are immutable and cannot be edited or deleted.
+                </p>
+
+                <div className="dash-form-row">
+                  <label>
+                    <span>Entry Type *</span>
+                    <select
+                      onChange={(e) => setEntryType(e.target.value as "payment" | "refund")}
+                      value={entryType}
+                    >
+                      <option value="payment">Payment Received</option>
+                      <option value="refund">Refund Issued</option>
+                    </select>
+                  </label>
+                  <label>
+                    <span>Amount (INR) *</span>
+                    <input
+                      inputMode="decimal"
+                      onChange={(e) => setAmountInput(e.target.value)}
+                      placeholder="e.g. 5000"
+                      required
+                      type="text"
+                      value={amountInput}
+                    />
+                  </label>
+                  <label>
+                    <span>Payment Method *</span>
+                    <select
+                      onChange={(e) =>
+                        setPaymentMethod(
+                          e.target.value as "cash" | "upi" | "bank_transfer" | "card_offline" | "other"
+                        )
+                      }
+                      value={paymentMethod}
+                    >
+                      <option value="cash">Cash</option>
+                      <option value="upi">UPI</option>
+                      <option value="bank_transfer">Bank Transfer</option>
+                      <option value="card_offline">Card (Offline)</option>
+                      <option value="other">Other</option>
+                    </select>
+                  </label>
+                </div>
+
+                <div className="dash-form-row">
+                  <label>
+                    <span>Payment Date *</span>
+                    <input
+                      onChange={(e) => setPaymentDate(e.target.value)}
+                      required
+                      type="date"
+                      value={paymentDate}
+                    />
+                  </label>
+                  <label>
+                    <span>Reference Number (Optional)</span>
+                    <input
+                      maxLength={120}
+                      onChange={(e) => setReferenceNumber(e.target.value)}
+                      placeholder="UTR / UPI Ref / Receipt #"
+                      type="text"
+                      value={referenceNumber}
+                    />
+                  </label>
+                </div>
+
+                <label>
+                  <span>Notes (Optional)</span>
+                  <input
+                    maxLength={1000}
+                    onChange={(e) => setNotes(e.target.value)}
+                    placeholder="e.g. Advance received at handover"
+                    type="text"
+                    value={notes}
+                  />
+                </label>
+
+                {formError && (
+                  <p className="doorstep-status doorstep-status--error" role="alert">
+                    {formError}
+                  </p>
+                )}
+                {formSuccess && (
+                  <p className="doorstep-status doorstep-status--success" role="status">
+                    {formSuccess}
+                  </p>
+                )}
+
+                <div style={{ display: "flex", justifyContent: "flex-end", marginTop: "0.75rem" }}>
+                  <button className="button button--navy button--sm" disabled={submitting} type="submit">
+                    {submitting
+                      ? "Recording…"
+                      : entryType === "refund"
+                        ? "Record Refund Entry"
+                        : "Record Payment Entry"}
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <p className="text-muted" style={{ marginBottom: "1rem", fontSize: "0.84rem" }}>
+                Read-only mode: only approved vendor partner accounts can record payment or refund entries.
+              </p>
+            )}
+
+            <h4 style={{ margin: "0 0 0.5rem" }}>Immutable Payment Ledger ({records.length})</h4>
+            <div className="dash-table-wrap">
+              <table className="dash-table">
+                <thead>
+                  <tr>
+                    <th>Type</th>
+                    <th>Amount</th>
+                    <th>Method</th>
+                    <th>Date</th>
+                    <th>Reference</th>
+                    <th>Notes</th>
+                    <th>Recorded By</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {records.map((rec) => (
+                    <tr key={rec.id}>
+                      <td>
+                        <span className="badge-tag">{rec.entry_type === "refund" ? "Refund" : "Payment"}</span>
+                      </td>
+                      <td><strong>{inr(rec.amount)}</strong></td>
+                      <td>{formatVendorPaymentMethod(rec.payment_method)}</td>
+                      <td>{String(rec.payment_date || "").slice(0, 10) || "—"}</td>
+                      <td><code>{rec.reference_number || "—"}</code></td>
+                      <td><small>{rec.notes || "—"}</small></td>
+                      <td>
+                        <small>
+                          {rec.recorded_by_name ? `${rec.recorded_by_name} ` : ""}
+                          ({rec.recorded_by_role || "—"})
+                        </small>
+                      </td>
+                    </tr>
+                  ))}
+                  {records.length === 0 && (
+                    <tr>
+                      <td colSpan={7} className="text-muted">
+                        No payment or refund entries recorded for this booking yet.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+
+            <div style={{ marginTop: "1rem", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <button className="dash-action-btn" disabled={loading} onClick={fetchLedger} type="button">
+                Refresh Ledger
+              </button>
+              <button className="button button--outline button--sm" onClick={onClose} type="button">
+                Close
+              </button>
+            </div>
+          </>
+        )}
       </motion.div>
     </motion.div>
   );
