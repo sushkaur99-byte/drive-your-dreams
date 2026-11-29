@@ -4,7 +4,7 @@
   "description": "Drive Your Dreams (DYD) - Luxury Car Rental in Lucknow, Uttar Pradesh",
   "type": "module",
   "engines": {
-    "node": "20.x"
+    "node": "26.x"
   },
   "scripts": {
     "start": "node server.js",
