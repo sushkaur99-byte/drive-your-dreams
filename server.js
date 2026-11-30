@@ -169,9 +169,9 @@ app.use(
 
 // Supabase / PostgreSQL Pool
 let pool = null;
+let dbInitError = null;
 if (process.env.DATABASE_URL && process.env.DATABASE_URL.trim() !== "") {
   try {
-    const dbUrl = process.env.DATABASE_URL.trim();
     const sslConfig = buildPostgresSslConfig(process.env);
     if (sslConfig && sslConfig.rejectUnauthorized === false) {
       console.warn("[DB] Warning: DB_SSL_REJECT_UNAUTHORIZED=false is set in non-production mode.");
@@ -180,9 +180,30 @@ if (process.env.DATABASE_URL && process.env.DATABASE_URL.trim() !== "") {
     pool.on("connect", () => console.log("[DB] Connected to PostgreSQL / Supabase"));
     pool.on("error", (err) => console.error("[DB] Unexpected error on idle client", err.message));
   } catch (e) {
-    console.warn("[DB] Pool initialization skipped:", e.message);
+    dbInitError = e?.code || e?.message || "pool_init_failed";
+    console.error("[DB] Pool initialization failed:", e?.code || "ERR", e?.message);
     pool = null;
   }
+}
+
+function isPersistentDatabaseRequired() {
+  return (
+    IS_VERCEL ||
+    String(process.env.NODE_ENV || "").trim().toLowerCase() === "production" ||
+    Boolean(dbInitError)
+  );
+}
+
+function ensureAuthDatabaseAvailable(res) {
+  if (pool || !isPersistentDatabaseRequired()) {
+    return true;
+  }
+  const reason = dbInitError ? "db_init_failed" : "db_not_configured";
+  console.error(`[AUTH] Persistent database unavailable (${reason}). Refusing silent in-memory fallback.`);
+  res.status(503).json({
+    error: "Authentication service is temporarily unavailable. Please try again shortly.",
+  });
+  return false;
 }
 
 // Per-vehicle async lock for concurrency-safe booking in in-memory mode
@@ -204,9 +225,21 @@ function isDatabaseConnectivityError(err) {
   if (!err) return false;
   const code = String(err.code || "");
   return (
+    code === "DB_UNAVAILABLE" ||
     code === "ECONNREFUSED" ||
+    code === "ECONNRESET" ||
     code === "ENOTFOUND" ||
     code === "ETIMEDOUT" ||
+    code === "EPIPE" ||
+    code === "EAI_AGAIN" ||
+    code === "SELF_SIGNED_CERT_IN_CHAIN" ||
+    code === "DEPTH_ZERO_SELF_SIGNED_CERT" ||
+    code === "UNABLE_TO_VERIFY_LEAF_SIGNATURE" ||
+    code === "CERT_HAS_EXPIRED" ||
+    code === "ERR_TLS_CERT_ALTNAME_INVALID" ||
+    code === "28P01" ||
+    code === "28000" ||
+    code === "53300" ||
     code === "57P01" ||
     code === "57P02" ||
     code === "57P03" ||
@@ -769,9 +802,15 @@ app.get("/api/health", async (req, res) => {
       await pool.query("SELECT 1");
       return res.json({ status: "ok", database: "connected" });
     } catch (err) {
-      console.error("[GET /api/health] DB check failed:", err.message);
+      console.error("[GET /api/health] DB check failed:", err?.code || "ERR", err?.message);
       return res.status(503).json({ status: "degraded", database: "unavailable" });
     }
+  }
+  if (isPersistentDatabaseRequired()) {
+    return res.status(503).json({
+      status: "degraded",
+      database: dbInitError ? "init_failed" : "not_configured",
+    });
   }
   res.json({ status: "ok", database: "in_memory_mode" });
 });
@@ -835,6 +874,11 @@ async function createAuthSession(customerId, rememberMe = false) {
 }
 
 async function resolveAuthenticatedUser(req) {
+  if (!pool && isPersistentDatabaseRequired()) {
+    const err = new Error("Persistent database unavailable");
+    err.code = "DB_UNAVAILABLE";
+    throw err;
+  }
   const cookies = parseCookies(req.headers.cookie || "");
   const rawToken = cookies[SESSION_COOKIE_NAME];
   if (!rawToken) return null;
@@ -1020,6 +1064,7 @@ function validateSafeUrlOrUpload(raw) {
 // POST /api/auth/register
 app.post("/api/auth/register", async (req, res) => {
   try {
+    if (!ensureAuthDatabaseAvailable(res)) return;
     const rate = checkAuthRateLimit(req, "register", 15);
     if (!rate.allowed) {
       return res.status(429).json({ error: "Too many registration attempts. Please try again later." });
@@ -1058,7 +1103,7 @@ app.post("/api/auth/register", async (req, res) => {
             `UPDATE customers
              SET full_name = $2, phone = $3, password_hash = $4, updated_at = NOW()
              WHERE id = $1
-             RETURNING id, full_name, email, phone, role, kyc_verified, city, state, created_at`,
+             RETURNING id, full_name, email, phone, role, account_status, kyc_verified, city, state, created_at`,
             [existing.id, contactCheck.name, contactCheck.phone, passwordHash]
           );
           savedUser = result.rows[0];
@@ -1066,7 +1111,7 @@ app.post("/api/auth/register", async (req, res) => {
           const result = await pool.query(
             `INSERT INTO customers (full_name, email, phone, password_hash, role)
              VALUES ($1, $2, $3, $4, 'customer')
-             RETURNING id, full_name, email, phone, role, kyc_verified, city, state, created_at`,
+             RETURNING id, full_name, email, phone, role, account_status, kyc_verified, city, state, created_at`,
             [contactCheck.name, contactCheck.email, contactCheck.phone, passwordHash]
           );
           savedUser = result.rows[0];
@@ -1094,6 +1139,7 @@ app.post("/api/auth/register", async (req, res) => {
           phone: contactCheck.phone,
           password_hash: passwordHash,
           role: "customer",
+          account_status: "active",
           city: "Lucknow",
           state: "Uttar Pradesh",
           kyc_verified: false,
@@ -1121,6 +1167,9 @@ app.post("/api/auth/register", async (req, res) => {
     });
   } catch (err) {
     console.error("[POST /api/auth/register]", err?.code || "ERR", err?.message);
+    if (isDatabaseConnectivityError(err)) {
+      return res.status(503).json({ error: "Account registration is temporarily unavailable. Please try again shortly." });
+    }
     res.status(500).json({ error: "Unable to create account right now. Please try again." });
   }
 });
@@ -1128,6 +1177,7 @@ app.post("/api/auth/register", async (req, res) => {
 // POST /api/auth/login
 app.post("/api/auth/login", async (req, res) => {
   try {
+    if (!ensureAuthDatabaseAvailable(res)) return;
     const rate = checkAuthRateLimit(req, "login", 20);
     if (!rate.allowed) {
       return res.status(429).json({ error: "Too many login attempts. Please wait a few minutes and try again." });
@@ -1158,6 +1208,9 @@ app.post("/api/auth/login", async (req, res) => {
     });
   } catch (err) {
     console.error("[POST /api/auth/login]", err?.code || "ERR", err?.message);
+    if (isDatabaseConnectivityError(err)) {
+      return res.status(503).json({ error: "Authentication service is temporarily unavailable. Please try again shortly." });
+    }
     res.status(500).json({ error: "Unable to sign in right now. Please try again." });
   }
 });
@@ -1201,6 +1254,7 @@ app.post("/api/auth/logout", async (req, res) => {
 // POST /api/auth/forgot-password
 app.post("/api/auth/forgot-password", async (req, res) => {
   try {
+    if (!ensureAuthDatabaseAvailable(res)) return;
     const rate = checkAuthRateLimit(req, "forgot", 10);
     if (!rate.allowed) {
       return res.status(429).json({ error: "Too many password reset requests. Please try again later." });
@@ -1255,7 +1309,10 @@ app.post("/api/auth/forgot-password", async (req, res) => {
       ...(devResetCode ? { devResetCode } : {}),
     });
   } catch (err) {
-    console.error("[POST /api/auth/forgot-password]", err.message);
+    console.error("[POST /api/auth/forgot-password]", err?.code || "ERR", err?.message);
+    if (isDatabaseConnectivityError(err)) {
+      return res.status(503).json({ error: "Password reset service is temporarily unavailable. Please try again shortly." });
+    }
     res.status(500).json({ error: "Unable to process password reset request." });
   }
 });
@@ -1263,6 +1320,7 @@ app.post("/api/auth/forgot-password", async (req, res) => {
 // POST /api/auth/reset-password
 app.post("/api/auth/reset-password", async (req, res) => {
   try {
+    if (!ensureAuthDatabaseAvailable(res)) return;
     const rate = checkAuthRateLimit(req, "reset", 10);
     if (!rate.allowed) {
       return res.status(429).json({ error: "Too many reset attempts. Please request a new code later." });
@@ -1345,7 +1403,10 @@ app.post("/api/auth/reset-password", async (req, res) => {
     clearSessionCookie(res);
     res.json({ success: true, message: "Password updated successfully. You can now log in with your new password." });
   } catch (err) {
-    console.error("[POST /api/auth/reset-password]", err.message);
+    console.error("[POST /api/auth/reset-password]", err?.code || "ERR", err?.message);
+    if (isDatabaseConnectivityError(err)) {
+      return res.status(503).json({ error: "Password reset service is temporarily unavailable. Please try again shortly." });
+    }
     res.status(500).json({ error: "Unable to reset password right now." });
   }
 });

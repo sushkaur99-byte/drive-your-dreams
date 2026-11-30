@@ -64,10 +64,18 @@ export function parseCookies(cookieHeader = "") {
     const key = part.slice(0, idx).trim();
     const val = part.slice(idx + 1).trim();
     if (key) {
-      map[key] = decodeURIComponent(val);
+      try {
+        map[key] = decodeURIComponent(val);
+      } catch {
+        map[key] = val;
+      }
     }
   }
   return map;
+}
+
+function shouldUseSecureCookie() {
+  return process.env.NODE_ENV === "production" || Boolean(process.env.VERCEL);
 }
 
 export function setSessionCookie(res, token, rememberMe = false) {
@@ -79,7 +87,7 @@ export function setSessionCookie(res, token, rememberMe = false) {
     "SameSite=Lax",
     `Max-Age=${maxAgeSeconds}`,
   ];
-  if (process.env.NODE_ENV === "production") {
+  if (shouldUseSecureCookie()) {
     parts.push("Secure");
   }
   res.setHeader("Set-Cookie", parts.join("; "));
@@ -93,7 +101,7 @@ export function clearSessionCookie(res) {
     "SameSite=Lax",
     "Max-Age=0",
   ];
-  if (process.env.NODE_ENV === "production") {
+  if (shouldUseSecureCookie()) {
     parts.push("Secure");
   }
   res.setHeader("Set-Cookie", parts.join("; "));

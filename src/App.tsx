@@ -219,18 +219,18 @@ export default function App() {
         </main>
         {!isDashboardRoute && <Footer onOpenPartnership={() => openDialog("partnership")} />}
         <FloatingWhatsApp />
-        <AnimatePresence>
-          {dialog && (
-            <Suspense fallback={null}>
+        <Suspense fallback={null}>
+          <AnimatePresence>
+            {dialog && (
               <WorkspaceDialog
                 key={`${dialog.mode}-${dialog.vehicle?.slug ?? "default"}`}
                 mode={dialog.mode}
                 onClose={closeDialog}
                 vehicle={dialog.vehicle}
               />
-            </Suspense>
-          )}
-        </AnimatePresence>
+            )}
+          </AnimatePresence>
+        </Suspense>
       </div>
     </MotionConfig>
   );

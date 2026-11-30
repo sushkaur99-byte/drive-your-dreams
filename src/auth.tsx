@@ -89,7 +89,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         });
         const data = await res.json().catch(() => null);
         if (!res.ok || !data?.user) {
-          return { ok: false, error: data?.error || "Invalid email address or password." };
+          const fallbackError =
+            res.status === 404
+              ? "Authentication endpoint was not found. Please refresh and try again."
+              : res.status >= 500
+                ? "Authentication service is temporarily unavailable. Please try again shortly."
+                : "Invalid email address or password.";
+          return { ok: false, error: data?.error || fallbackError };
         }
         setUser(data.user);
         return { ok: true, user: data.user, message: data.message };
@@ -121,7 +127,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         });
         const data = await res.json().catch(() => null);
         if (!res.ok || !data?.user) {
-          return { ok: false, error: data?.error || "Unable to create account. Please check your details." };
+          const fallbackError =
+            res.status === 404
+              ? "Registration endpoint was not found. Please refresh and try again."
+              : res.status >= 500
+                ? "Account registration is temporarily unavailable. Please try again shortly."
+                : "Unable to create account. Please check your details.";
+          return { ok: false, error: data?.error || fallbackError };
         }
         setUser(data.user);
         return { ok: true, user: data.user, message: data.message };

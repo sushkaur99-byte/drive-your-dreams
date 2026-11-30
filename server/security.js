@@ -224,12 +224,18 @@ export function buildHelmetCspDirectives(env = process.env) {
  */
 export function buildPostgresPoolConfig(env = process.env, sslConfig = undefined) {
   let connectionString = String(env?.DATABASE_URL || "").trim();
-  // Prevent pg-connection-string's ?sslmode=... from overriding our hardened sslConfig object (including custom CA)
+  // Prevent pg-connection-string's ?ssl=... / ?sslmode=... query params from overriding our hardened sslConfig object (including bundled/custom CA)
   if (connectionString && sslConfig && typeof sslConfig === "object") {
     try {
       const parsed = new URL(connectionString);
-      if (parsed.searchParams.has("sslmode")) {
-        parsed.searchParams.delete("sslmode");
+      let changed = false;
+      for (const param of ["ssl", "sslmode", "sslrootcert", "sslcert", "sslkey", "uselibpqcompat"]) {
+        if (parsed.searchParams.has(param)) {
+          parsed.searchParams.delete(param);
+          changed = true;
+        }
+      }
+      if (changed) {
         connectionString = parsed.toString();
       }
     } catch {
