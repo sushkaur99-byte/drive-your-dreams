@@ -9,6 +9,7 @@
  */
 
 import fs from "fs";
+import { SUPABASE_ROOT_CA_PEM } from "./supabase-ca.js";
 
 const SENSITIVE_LOG_PREFIXES = ["/api/kyc", "/api/auth", "/api/admin/kyc"];
 const SENSITIVE_QUERY_KEYS = new Set([
@@ -169,6 +170,8 @@ export function buildPostgresSslConfig(env = process.env) {
     sslConfig.ca = fs.readFileSync(caPath, "utf8");
   } else if (caInline) {
     sslConfig.ca = caInline.replace(/\\n/g, "\n");
+  } else if (/\.supabase\.(co|com)(:|\/|$)/i.test(dbUrl)) {
+    sslConfig.ca = SUPABASE_ROOT_CA_PEM;
   }
 
   return sslConfig;
@@ -220,7 +223,19 @@ export function buildHelmetCspDirectives(env = process.env) {
  * zero named prepared statements and wraps transactions in BEGIN/COMMIT/ROLLBACK.
  */
 export function buildPostgresPoolConfig(env = process.env, sslConfig = undefined) {
-  const connectionString = String(env?.DATABASE_URL || "").trim();
+  let connectionString = String(env?.DATABASE_URL || "").trim();
+  // Prevent pg-connection-string's ?sslmode=... from overriding our hardened sslConfig object (including custom CA)
+  if (connectionString && sslConfig && typeof sslConfig === "object") {
+    try {
+      const parsed = new URL(connectionString);
+      if (parsed.searchParams.has("sslmode")) {
+        parsed.searchParams.delete("sslmode");
+        connectionString = parsed.toString();
+      }
+    } catch {
+      // Keep original connectionString if URL parsing fails
+    }
+  }
   const isVercel = Boolean(env?.VERCEL);
   const max = parsePositiveIntEnv(env?.DB_POOL_MAX, isVercel ? 3 : 10, {
     min: 1,

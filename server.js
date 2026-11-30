@@ -1120,7 +1120,7 @@ app.post("/api/auth/register", async (req, res) => {
       message: "Account created successfully. Welcome to Drive Your Dreams.",
     });
   } catch (err) {
-    console.error("[POST /api/auth/register]", err.message);
+    console.error("[POST /api/auth/register]", err?.code || "ERR", err?.message);
     res.status(500).json({ error: "Unable to create account right now. Please try again." });
   }
 });
@@ -1157,7 +1157,7 @@ app.post("/api/auth/login", async (req, res) => {
       message: "Signed in successfully.",
     });
   } catch (err) {
-    console.error("[POST /api/auth/login]", err.message);
+    console.error("[POST /api/auth/login]", err?.code || "ERR", err?.message);
     res.status(500).json({ error: "Unable to sign in right now. Please try again." });
   }
 });
