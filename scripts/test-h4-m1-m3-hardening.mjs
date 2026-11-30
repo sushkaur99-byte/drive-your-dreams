@@ -9,7 +9,12 @@ import os from "node:os";
 import path from "node:path";
 import express from "express";
 import helmet from "helmet";
-import { buildHelmetCspDirectives, buildPostgresSslConfig } from "../server/security.js";
+import {
+  buildHelmetCspDirectives,
+  buildPostgresPoolConfig,
+  buildPostgresSslConfig,
+  validateDatabaseUrl,
+} from "../server/security.js";
 
 let passed = 0;
 async function test(name, fn) {
@@ -113,4 +118,68 @@ await test("4. M3: uuid dependency is removed and server.js uses native crypto.r
   assert.match(generated, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
 });
 
-console.log(`\nALL ${passed}/4 PHASE 8 STEP 4 (H4 + M1 + M3) TESTS PASSED.`);
+// 5. DATABASE_URL normalization + validation prevents pg-connection-string 'base' fallback
+await test("5. DATABASE_URL validator normalizes common formatting mistakes and strips overriding SSL query params", () => {
+  const canonicalPooler =
+    "postgresql://postgres.projref:SuperSecret123@aws-1-ap-southeast-1.pooler.supabase.com:6543/postgres";
+  const recoverableInputs = [
+    `${canonicalPooler}?ssl=true&sslmode=require`,
+    `  ${canonicalPooler}  \n`,
+    `"${canonicalPooler}"`,
+    `'${canonicalPooler}'`,
+    `\u201C${canonicalPooler}\u201D`,
+    `\u2018${canonicalPooler}\u2019`,
+    `DATABASE_URL=${canonicalPooler}`,
+    `  DATABASE_URL="${canonicalPooler}"  `,
+    `\u200B${canonicalPooler}`,
+  ];
+
+  for (const input of recoverableInputs) {
+    const ssl = buildPostgresSslConfig({ NODE_ENV: "production", DATABASE_URL: input });
+    assert.equal(ssl.rejectUnauthorized, true);
+    assert.ok(ssl.ca && ssl.ca.includes("BEGIN CERTIFICATE"), "Normalized Supabase pooler URL must attach bundled root CA");
+
+    const poolCfg = buildPostgresPoolConfig({ NODE_ENV: "production", DATABASE_URL: input }, ssl);
+    assert.ok(!poolCfg.connectionString.includes("ssl="), "ssl query param must be stripped");
+    assert.ok(!poolCfg.connectionString.includes("sslmode="), "sslmode query param must be stripped");
+    const parsed = new URL(poolCfg.connectionString);
+    assert.equal(parsed.hostname, "aws-1-ap-southeast-1.pooler.supabase.com");
+    assert.equal(parsed.port, "6543");
+  }
+
+  const validLocal = validateDatabaseUrl("postgres://postgres:localpass@localhost:5432/dyd");
+  assert.equal(validLocal.parsed.hostname, "localhost");
+  assert.equal(validLocal.parsed.port, "5432");
+});
+
+await test("6. DATABASE_URL validator rejects genuinely malformed URIs without leaking secrets", () => {
+  const secretToken = "SuperSecretToken999";
+  const secretUser = "secret_user_xyz";
+  const malformedCases = [
+    `"postgresql://${secretUser}:${secretToken}@aws-1-ap-southeast-1.pooler.supabase.com:6543/postgres`,
+    `postgresql://${secretUser}:${secretToken}@aws-1-ap-southeast-1.pooler.supabase.com:6543/post gres`,
+    `${secretUser}:${secretToken}@aws-1-ap-southeast-1.pooler.supabase.com:6543/postgres`,
+    `https://${secretUser}:${secretToken}@aws-1-ap-southeast-1.pooler.supabase.com:6543/postgres`,
+    `postgresql://${secretUser}:${secretToken}@base:5432/postgres`,
+    `postgresql://${secretUser}:${secretToken}@singlelabel:5432/postgres`,
+    `postgresql://${secretUser}:${secretToken}@aws-1-ap-southeast-1.pooler.supabase.com:notaport/postgres`,
+    `postgresql://${secretUser}:${secretToken}@aws-1-ap-southeast-1.pooler.supabase.com:99999/postgres`,
+    "   ",
+    "",
+  ];
+
+  for (const bad of malformedCases) {
+    assert.throws(
+      () => buildPostgresPoolConfig({ NODE_ENV: "production", DATABASE_URL: bad }, { rejectUnauthorized: true }),
+      (err) => {
+        assert.equal(err.code, "INVALID_DATABASE_URL");
+        assert.ok(!err.message.includes(secretToken), "Error must never leak password");
+        assert.ok(!err.message.includes(secretUser), "Error must never leak username");
+        assert.ok(!err.message.includes("pooler.supabase.com"), "Error must never leak connection URI");
+        return true;
+      }
+    );
+  }
+});
+
+console.log(`\nALL ${passed}/6 PHASE 8 STEP 4 (H4 + M1 + M3 + DB URL VALIDATION) TESTS PASSED.`);

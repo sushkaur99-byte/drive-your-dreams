@@ -138,7 +138,7 @@ export function noStoreMiddleware(_req, res, next) {
  * - Never logs or returns DATABASE_URL or credentials.
  */
 export function buildPostgresSslConfig(env = process.env) {
-  const dbUrl = String(env?.DATABASE_URL || "").trim();
+  const dbUrl = normalizeRawDatabaseUrl(env?.DATABASE_URL);
   const isProd = String(env?.NODE_ENV || "").trim().toLowerCase() === "production";
   const sslMode = String(env?.PGSSLMODE || "").trim().toLowerCase();
   const isLocalHost = /@(localhost|127\.0\.0\.1|::1)(:|\/)/i.test(dbUrl);
@@ -217,31 +217,113 @@ export function buildHelmetCspDirectives(env = process.env) {
   return directives;
 }
 
+const MATCHING_QUOTE_PAIRS = [
+  ['"', '"'],
+  ["'", "'"],
+  ["\u201C", "\u201D"],
+  ["\u2018", "\u2019"],
+];
+
+function stripEdgeWhitespaceAndInvisibles(value) {
+  return String(value ?? "").replace(/^[\s\u200B-\u200D\uFEFF]+|[\s\u200B-\u200D\uFEFF]+$/g, "");
+}
+
+function normalizeRawDatabaseUrl(rawValue) {
+  if (typeof rawValue !== "string") return "";
+  let cleaned = stripEdgeWhitespaceAndInvisibles(rawValue);
+  if (/^DATABASE_URL\s*=/i.test(cleaned)) {
+    cleaned = stripEdgeWhitespaceAndInvisibles(cleaned.replace(/^DATABASE_URL\s*=/i, ""));
+  }
+  for (const [open, close] of MATCHING_QUOTE_PAIRS) {
+    if (cleaned.length >= 2 && cleaned.startsWith(open) && cleaned.endsWith(close)) {
+      cleaned = stripEdgeWhitespaceAndInvisibles(cleaned.slice(open.length, cleaned.length - close.length));
+      break;
+    }
+  }
+  return cleaned;
+}
+
+/**
+ * Normalizes common accidental DATABASE_URL formatting issues (surrounding whitespace,
+ * leading DATABASE_URL= prefix, matching straight/smart quotes) and then strictly validates
+ * the PostgreSQL protocol, hostname, and port before passing to pg.Pool.
+ * Prevents pg-connection-string from silently falling back to hostname "base".
+ * Never includes the raw connection string, username, or password in error messages.
+ */
+export function validateDatabaseUrl(rawValue) {
+  const fail = (message) => {
+    const err = new Error(message);
+    err.code = "INVALID_DATABASE_URL";
+    throw err;
+  };
+
+  if (typeof rawValue !== "string" || rawValue.length === 0) {
+    fail("DATABASE_URL is missing or empty.");
+  }
+
+  const normalized = normalizeRawDatabaseUrl(rawValue);
+  if (!normalized) {
+    fail("DATABASE_URL is missing or empty.");
+  }
+
+  if (/[\s\u0000-\u001F\u007F\u200B-\u200D\uFEFF]/.test(normalized)) {
+    fail("DATABASE_URL must not contain internal whitespace or invisible control characters.");
+  }
+
+  if (/^["'\u201C\u201D\u2018\u2019]|["'\u201C\u201D\u2018\u2019]$/.test(normalized)) {
+    fail("DATABASE_URL contains unmatched surrounding quotes.");
+  }
+
+  if (!/^postgres(?:ql)?:\/\//i.test(normalized)) {
+    fail("DATABASE_URL must start with postgres:// or postgresql://.");
+  }
+
+  let parsed;
+  try {
+    parsed = new URL(normalized);
+  } catch {
+    fail("DATABASE_URL is not a valid PostgreSQL connection URL (verify special characters in password are URL-encoded).");
+  }
+
+  if (parsed.protocol !== "postgres:" && parsed.protocol !== "postgresql:") {
+    fail("DATABASE_URL must use the postgres:// or postgresql:// protocol.");
+  }
+
+  const hostname = String(parsed.hostname || "").trim().toLowerCase();
+  const isLocalHost =
+    hostname === "localhost" || hostname === "127.0.0.1" || hostname === "::1" || hostname === "[::1]";
+  const isFqdn = hostname.includes(".") && !hostname.startsWith(".") && !hostname.endsWith(".");
+
+  if (!hostname || hostname === "base" || (!isLocalHost && !isFqdn)) {
+    fail("DATABASE_URL must contain a valid PostgreSQL hostname.");
+  }
+
+  if (parsed.port) {
+    const portNum = Number(parsed.port);
+    if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
+      fail("DATABASE_URL must contain a valid PostgreSQL port.");
+    }
+  }
+
+  return { connectionString: normalized, parsed };
+}
+
 /**
  * Builds serverless-safe pg.Pool options while preserving local development behavior.
  * Compatible with Supabase Transaction Pooler (PgBouncer port 6543) because DYD uses
  * zero named prepared statements and wraps transactions in BEGIN/COMMIT/ROLLBACK.
  */
 export function buildPostgresPoolConfig(env = process.env, sslConfig = undefined) {
-  let connectionString = String(env?.DATABASE_URL || "").trim();
+  const { parsed } = validateDatabaseUrl(env?.DATABASE_URL);
   // Prevent pg-connection-string's ?ssl=... / ?sslmode=... query params from overriding our hardened sslConfig object (including bundled/custom CA)
-  if (connectionString && sslConfig && typeof sslConfig === "object") {
-    try {
-      const parsed = new URL(connectionString);
-      let changed = false;
-      for (const param of ["ssl", "sslmode", "sslrootcert", "sslcert", "sslkey", "uselibpqcompat"]) {
-        if (parsed.searchParams.has(param)) {
-          parsed.searchParams.delete(param);
-          changed = true;
-        }
+  if (sslConfig && typeof sslConfig === "object") {
+    for (const param of ["ssl", "sslmode", "sslrootcert", "sslcert", "sslkey", "uselibpqcompat"]) {
+      if (parsed.searchParams.has(param)) {
+        parsed.searchParams.delete(param);
       }
-      if (changed) {
-        connectionString = parsed.toString();
-      }
-    } catch {
-      // Keep original connectionString if URL parsing fails
     }
   }
+  const connectionString = parsed.toString();
   const isVercel = Boolean(env?.VERCEL);
   const max = parsePositiveIntEnv(env?.DB_POOL_MAX, isVercel ? 3 : 10, {
     min: 1,
