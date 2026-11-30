@@ -257,7 +257,7 @@ export function HeroCarousel() {
               animate={shouldReduceMotion ? { scale: 1 } : { scale: 1.05 }}
               className="hero-carousel-img"
               decoding="async"
-              fetchPriority={activeIndex === 0 ? "high" : "auto"}
+              {...({ fetchpriority: activeIndex === 0 ? "high" : "auto" } as Record<string, string>)}
               initial={{ scale: 1 }}
               loading={activeIndex === 0 ? "eager" : "lazy"}
               src={currentSlide.image}
