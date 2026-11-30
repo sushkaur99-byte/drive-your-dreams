@@ -167,6 +167,20 @@ app.use(
   })
 );
 
+function classifyDbInitError(err) {
+  if (err?.code === "INVALID_DATABASE_URL" && typeof err?.message === "string" && err.message) {
+    return { code: "INVALID_DATABASE_URL", reason: err.message };
+  }
+  const msg = String(err?.message || "");
+  if (err?.code === "ENOENT" || msg.includes("DB_SSL_CA_PATH")) {
+    return {
+      code: err?.code === "ENOENT" ? "ENOENT" : "INVALID_SSL_CA_PATH",
+      reason: "DB_SSL_CA_PATH is invalid or unreadable.",
+    };
+  }
+  return { code: "POOL_INIT_FAILED", reason: "Database pool initialization failed." };
+}
+
 // Supabase / PostgreSQL Pool
 let pool = null;
 let dbInitError = null;
@@ -180,8 +194,8 @@ if (process.env.DATABASE_URL && process.env.DATABASE_URL.trim() !== "") {
     pool.on("connect", () => console.log("[DB] Connected to PostgreSQL / Supabase"));
     pool.on("error", (err) => console.error("[DB] Unexpected error on idle client", err.message));
   } catch (e) {
-    dbInitError = e?.code || e?.message || "pool_init_failed";
-    console.error("[DB] Pool initialization failed:", e?.code || "ERR", e?.message);
+    dbInitError = classifyDbInitError(e);
+    console.error("[DB] Pool initialization failed:", dbInitError.code, dbInitError.reason);
     pool = null;
   }
 }
@@ -807,10 +821,15 @@ app.get("/api/health", async (req, res) => {
     }
   }
   if (isPersistentDatabaseRequired()) {
-    return res.status(503).json({
+    const payload = {
       status: "degraded",
       database: dbInitError ? "init_failed" : "not_configured",
-    });
+    };
+    if (dbInitError && process.env.VERCEL_ENV !== "production") {
+      payload.errorCode = dbInitError.code;
+      payload.reason = dbInitError.reason;
+    }
+    return res.status(503).json(payload);
   }
   res.json({ status: "ok", database: "in_memory_mode" });
 });

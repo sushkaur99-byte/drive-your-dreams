@@ -149,11 +149,14 @@ const brokenCaDb = await startServer({
   DB_SSL_CA_PATH: "/nonexistent/path/to/supabase-ca.crt",
 });
 try {
-  await test("B1. Invalid DB_SSL_CA_PATH: GET /api/health returns 503 init_failed", async () => {
+  await test("B1. Invalid DB_SSL_CA_PATH: GET /api/health returns 503 init_failed with sanitized diagnostic", async () => {
     const res = await fetch(`${brokenCaDb.baseUrl}/api/health`);
     const body = await res.json();
     assert.equal(res.status, 503);
     assert.equal(body.database, "init_failed");
+    assert.equal(body.errorCode, "ENOENT");
+    assert.equal(body.reason, "DB_SSL_CA_PATH is invalid or unreadable.");
+    assert.ok(!JSON.stringify(body).includes("/nonexistent/"), "Must never leak filesystem path");
   });
 
   await test("B2. Invalid DB_SSL_CA_PATH: POST /api/auth/login returns 503 (never misleading 401)", async () => {
@@ -166,6 +169,49 @@ try {
   });
 } finally {
   await stopServer(brokenCaDb.child);
+}
+
+// ============================================================================
+// Suite B3: Malformed DATABASE_URL returns sanitized INVALID_DATABASE_URL on Preview, omitted on Production
+// ============================================================================
+const malformedDb = await startServer({
+  NODE_ENV: "production",
+  VERCEL_ENV: "preview",
+  DATABASE_URL: "https://secret_user:secret_pass@example.invalid/postgres",
+});
+try {
+  await test("B3. Preview malformed DATABASE_URL: GET /api/health returns INVALID_DATABASE_URL without leaking secrets", async () => {
+    const res = await fetch(`${malformedDb.baseUrl}/api/health`);
+    const body = await res.json();
+    assert.equal(res.status, 503);
+    assert.equal(body.database, "init_failed");
+    assert.equal(body.errorCode, "INVALID_DATABASE_URL");
+    assert.equal(body.reason, "DATABASE_URL must start with postgres:// or postgresql://.");
+    const serialized = JSON.stringify(body);
+    assert.ok(!serialized.includes("secret_user"));
+    assert.ok(!serialized.includes("secret_pass"));
+    assert.ok(!serialized.includes("example.invalid"));
+  });
+} finally {
+  await stopServer(malformedDb.child);
+}
+
+const prodMalformedDb = await startServer({
+  NODE_ENV: "production",
+  VERCEL_ENV: "production",
+  DATABASE_URL: "https://secret_user:secret_pass@example.invalid/postgres",
+});
+try {
+  await test("B4. Production malformed DATABASE_URL: GET /api/health omits errorCode and reason", async () => {
+    const res = await fetch(`${prodMalformedDb.baseUrl}/api/health`);
+    const body = await res.json();
+    assert.equal(res.status, 503);
+    assert.equal(body.database, "init_failed");
+    assert.equal(body.errorCode, undefined);
+    assert.equal(body.reason, undefined);
+  });
+} finally {
+  await stopServer(prodMalformedDb.child);
 }
 
 // ============================================================================
@@ -292,4 +338,4 @@ try {
   await stopServer(devSrv.child);
 }
 
-console.log(`\nALL ${passed}/14 AUTH & DB FAIL-CLOSED TESTS PASSED.`);
+console.log(`\nALL ${passed}/16 AUTH & DB FAIL-CLOSED TESTS PASSED.`);
