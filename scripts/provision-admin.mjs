@@ -13,6 +13,7 @@
 import dotenv from "dotenv";
 import { Pool } from "pg";
 import { hashPassword, validatePasswordStrength } from "../server/auth.js";
+import { buildPostgresPoolConfig, buildPostgresSslConfig } from "../server/security.js";
 
 dotenv.config();
 
@@ -37,11 +38,9 @@ if (!pwdCheck.valid) {
   process.exit(1);
 }
 
-const u = new URL(dbUrl);
-const isLocal = /^(localhost|127\.0\.0\.1|::1)$/i.test(u.hostname);
+const sslConfig = buildPostgresSslConfig(process.env);
 const pool = new Pool({
-  connectionString: dbUrl,
-  ssl: isLocal ? false : { rejectUnauthorized: false },
+  ...buildPostgresPoolConfig(process.env, sslConfig),
   connectionTimeoutMillis: 15000,
 });
 
