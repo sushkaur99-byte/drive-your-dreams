@@ -12125,3 +12125,151 @@ body,
     justify-content: center;
   }
 }
+
+/* ============================================================================
+ * Dashboard Forms (.dash-form / .dash-form-row) — Vendor, Customer & Admin
+ * ============================================================================ */
+.dash-card-header {
+  gap: 1rem;
+  align-items: flex-start;
+  padding-bottom: 1.15rem;
+  border-bottom: 1px solid #EFE5D8;
+}
+
+.dash-card-header .text-muted {
+  margin: 0.35rem 0 0;
+  font-size: 0.9rem;
+  line-height: 1.5;
+  color: #6E5D4E;
+}
+
+.dash-card-header .dash-verified-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.32rem 0.8rem;
+  border-radius: 999px;
+  background: #ECFDF5;
+  border: 1px solid #A7F3D0;
+  color: #047857;
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  text-transform: capitalize;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.dash-sidebar .status-badge.status-approved {
+  background: rgba(16, 185, 129, 0.18);
+  border: 1px solid rgba(167, 243, 208, 0.38);
+  color: #A7F3D0;
+}
+
+.dash-form {
+  display: flex;
+  flex-direction: column;
+  gap: 1.2rem;
+  margin-top: 0.25rem;
+}
+
+.dash-form-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1.15rem 1.35rem;
+}
+
+.dash-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.42rem;
+  min-width: 0;
+}
+
+.dash-form label > span {
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  color: #5C4B3B;
+}
+
+.dash-form input,
+.dash-form select,
+.dash-form textarea {
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 2.75rem;
+  padding: 0.65rem 0.9rem;
+  border-radius: 10px;
+  border: 1px solid #DDD0BE;
+  background: #FFFFFF;
+  color: #29231E;
+  font-family: inherit;
+  font-size: 0.92rem;
+  line-height: 1.4;
+  transition: border-color 0.18s ease, box-shadow 0.18s ease, background-color 0.18s ease;
+}
+
+.dash-form textarea {
+  min-height: 5.5rem;
+  resize: vertical;
+}
+
+.dash-form input::placeholder,
+.dash-form textarea::placeholder {
+  color: #A1907E;
+}
+
+.dash-form input:hover:not(:disabled):not([readonly]),
+.dash-form select:hover:not(:disabled),
+.dash-form textarea:hover:not(:disabled) {
+  border-color: #B9A38A;
+}
+
+.dash-form input:focus,
+.dash-form select:focus,
+.dash-form textarea:focus {
+  outline: none;
+  border-color: #78634D;
+  box-shadow: 0 0 0 3px rgba(120, 99, 77, 0.16);
+}
+
+.dash-form input:disabled,
+.dash-form input[readonly],
+.dash-form select:disabled {
+  background: #F6F0E7;
+  color: #6E5D4E;
+  border-color: #E8D9C5;
+  cursor: not-allowed;
+}
+
+.dash-form button[type="submit"] {
+  align-self: flex-start;
+  margin-top: 0.5rem;
+  padding: 0.78rem 1.65rem;
+  border-radius: 10px;
+}
+
+.dash-card .button--navy {
+  background: #29231E;
+  border-color: #29231E;
+  color: #F6F0E7;
+}
+
+.dash-card .button--navy:hover:not(:disabled) {
+  background: #3D342C;
+  border-color: #3D342C;
+  color: #FFFFFF;
+}
+
+@media (max-width: 48rem) {
+  .dash-form-row {
+    grid-template-columns: 1fr;
+    gap: 1rem;
+  }
+
+  .dash-form button[type="submit"] {
+    width: 100%;
+    justify-content: center;
+  }
+}
