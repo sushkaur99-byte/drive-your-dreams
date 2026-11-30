@@ -1,5 +1,5 @@
 /**
- * Focused Phase A Unit Tests for DigiLocker KYC Foundations.
+ * Focused Phase A Unit Tests for Manual KYC Foundations.
  * Runs purely in-memory with zero database or SQL execution.
  */
 import assert from "node:assert/strict";
@@ -8,9 +8,7 @@ import {
   decryptSecretString,
   encryptSecretString,
   evaluateBookingHandoverKycEligibility,
-  getDigiLockerConfigStatus,
   normalizeIsoDate,
-  validateRetrievedKycBuffer,
 } from "../server/kyc-storage.js";
 
 // Ensure a valid 64-hex test key is set in-memory for this test process only
@@ -115,62 +113,21 @@ try {
     }
   });
 
-  // 5. XML with DTD/XXE rejected
-  test("5. XML with DTD/XXE rejected; clean XML accepted", () => {
-    const xxe = Buffer.from(
-      '<?xml version="1.0"?><!DOCTYPE foo [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><KycRes>&xxe;</KycRes>',
-      "utf8"
-    );
-    const badRes = validateRetrievedKycBuffer({ buffer: xxe, mimeType: "application/xml" });
-    assert.equal(badRes.ok, false);
-
-    const cleanXml = Buffer.from('<?xml version="1.0" encoding="UTF-8"?><Certificate><IssuedTo name="Test"/></Certificate>', "utf8");
-    const okRes = validateRetrievedKycBuffer({ buffer: cleanXml, mimeType: "application/xml" });
-    assert.equal(okRes.ok, true);
-    assert.equal(okRes.mimeType, "application/xml");
-    assert.equal(okRes.sha256Checksum.length, 64);
-  });
-
-  // 6. Invalid PDF rejected
-  test("6. Invalid PDF (wrong magic bytes & > 5 MB) rejected; valid PDF accepted", () => {
-    const fakePdf = Buffer.from("NOT_A_PDF_FILE_CONTENT", "utf8");
-    const badPdf = validateRetrievedKycBuffer({ buffer: fakePdf, mimeType: "application/pdf" });
-    assert.equal(badPdf.ok, false);
-
-    const oversized = Buffer.alloc(5 * 1024 * 1024 + 10, 0x25);
-    oversized.write("%PDF-1.7", 0, "ascii");
-    const tooBig = validateRetrievedKycBuffer({ buffer: oversized, mimeType: "application/pdf" });
-    assert.equal(tooBig.ok, false);
-
-    const validPdf = Buffer.from("%PDF-1.7\n1 0 obj\n<<>>\nendobj\n%%EOF", "ascii");
-    const okPdf = validateRetrievedKycBuffer({ buffer: validPdf, mimeType: "application/pdf" });
-    assert.equal(okPdf.ok, true);
-    assert.equal(okPdf.mimeType, "application/pdf");
-  });
-
-  // 7. PKCE verifier encrypt/decrypt round-trip
-  test("7. PKCE verifier AES-256-GCM encrypt/decrypt round-trip & tamper rejection", () => {
-    const verifier = crypto.randomBytes(32).toString("base64url");
-    const encrypted = encryptSecretString(verifier);
+  // 5. AES-256-GCM secret encrypt/decrypt round-trip
+  test("5. AES-256-GCM secret encrypt/decrypt round-trip & tamper rejection", () => {
+    const sample = crypto.randomBytes(32).toString("base64url");
+    const encrypted = encryptSecretString(sample);
     assert.ok(encrypted.startsWith("v1:"));
-    assert.notEqual(encrypted, verifier);
-    assert.equal(decryptSecretString(encrypted), verifier);
+    assert.notEqual(encrypted, sample);
+    assert.equal(decryptSecretString(encrypted), sample);
 
     // Tampered ciphertext must fail authentication tag check
     const tampered = encrypted.slice(0, -4) + "AAAA";
     assert.throws(() => decryptSecretString(tampered));
   });
 
-  // 8. Missing DigiLocker credentials reports unavailable
-  test("8. Missing DigiLocker credentials reports unavailable (fail closed)", () => {
-    const status = getDigiLockerConfigStatus({});
-    assert.equal(status.configured, false);
-    assert.equal(status.status, "unavailable");
-    assert.equal(status.missingKeys.length, 3);
-  });
-
-  // 9. Regression: JS Date objects (UTC calendar components) & ISO strings in handover gate
-  test("9. Handover gate accepts JS Date objects (UTC) and ISO strings; rejects invalid/expired Date objects", () => {
+  // 6. Regression: JS Date objects (UTC calendar components) & ISO strings in handover gate
+  test("6. Handover gate accepts JS Date objects (UTC) and ISO strings; rejects invalid/expired Date objects", () => {
     assert.equal(normalizeIsoDate(new Date(Date.UTC(2035, 5, 12))), "2035-06-12");
     assert.equal(normalizeIsoDate("2035-06-12"), "2035-06-12");
     assert.equal(normalizeIsoDate("2035-06-12T00:00:00.000Z"), "2035-06-12");
@@ -225,7 +182,7 @@ try {
     assert.equal(badDateRes.reasonCode, "invalid_return_date");
   });
 
-  console.log(`\nALL ${passed}/9 PHASE A TESTS PASSED.`);
+  console.log(`\nALL ${passed}/6 PHASE A MANUAL KYC TESTS PASSED.`);
 } finally {
   if (originalKey === undefined) {
     delete process.env.KYC_ENCRYPTION_KEY;

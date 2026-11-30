@@ -1665,10 +1665,6 @@ function CustomerKycSection({
   const [loadError, setLoadError] = useState<string | null>(null);
   const [profile, setProfile] = useState<KycProfileData | null>(null);
   const [documents, setDocuments] = useState<KycDocumentMeta[]>([]);
-  const [digilockerStatus, setDigilockerStatus] = useState<{ configured: boolean; message: string }>({
-    configured: false,
-    message: "Official DigiLocker verification is currently unavailable. Please use manual KYC upload below.",
-  });
   const [customerType, setCustomerType] = useState<"indian" | "international">("indian");
   const [fullLegalName, setFullLegalName] = useState(defaultName);
   const [dateOfBirth, setDateOfBirth] = useState("");
@@ -1738,15 +1734,6 @@ function CustomerKycSection({
       setProfile(p);
       setDocuments(Array.isArray(data?.documents) ? data.documents : []);
       setLoadError(null);
-
-      if (data?.digilocker) {
-        setDigilockerStatus({
-          configured: Boolean(data.digilocker.configured),
-          message:
-            String(data.digilocker.message || "") ||
-            "Official DigiLocker verification is currently unavailable. Please use manual KYC upload below.",
-        });
-      }
 
       if (p) {
         setCustomerType(p.customer_type || "indian");
@@ -1969,26 +1956,6 @@ function CustomerKycSection({
               Clear
             </button>
           )}
-        </div>
-      )}
-
-      {!digilockerStatus.configured && customerType === "indian" && !isLocked && (
-        <div
-          className="dash-note-box"
-          style={{ marginTop: "0.75rem", flexDirection: "column", alignItems: "flex-start", gap: "0.35rem" }}
-        >
-          <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", width: "100%", justifyContent: "space-between", flexWrap: "wrap" }}>
-            <span style={{ display: "inline-flex", alignItems: "center", gap: "0.45rem", fontWeight: 600 }}>
-              <ShieldCheck size={17} className="text-gold" />
-              Official DigiLocker KYC
-            </span>
-            <span className="dash-status-pill" style={{ fontSize: "0.72rem" }}>
-              Coming Soon · Not Configured
-            </span>
-          </div>
-          <p style={{ margin: 0, fontSize: "0.86rem" }}>
-            {digilockerStatus.message} Your documents uploaded below are encrypted with AES-256-GCM and reviewed manually by Drive Your Dreams administrators.
-          </p>
         </div>
       )}
 

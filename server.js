@@ -56,11 +56,6 @@ import {
   storeEncryptedKycDocument,
 } from "./server/kyc-storage.js";
 import {
-  getDigiLockerReadiness,
-  validateCallbackPreconditions,
-  verifyCustomerBookingOwnership,
-} from "./server/digilocker.js";
-import {
   buildAllowedCorsOrigins,
   buildHelmetCspDirectives,
   buildPostgresPoolConfig,
@@ -95,8 +90,6 @@ if (IS_VERCEL || process.env.TRUST_PROXY === "1" || process.env.TRUST_PROXY === 
   app.set("trust proxy", 1);
 }
 const ALLOWED_CORS_ORIGINS = buildAllowedCorsOrigins(process.env);
-const digilockerStartLimiter = createKeyedRateLimiter({ maxAttempts: 10, windowMs: 15 * 60 * 1000 });
-const digilockerCallbackLimiter = createKeyedRateLimiter({ maxAttempts: 30, windowMs: 15 * 60 * 1000 });
 
 // Configurable rate limits for booking creation, booking lookup, and reverse-geocoding (Phase 8, Step 2 / H3)
 const BOOKING_RATE_WINDOW_MS = parsePositiveIntEnv(process.env.RATE_LIMIT_WINDOW_MS, 15 * 60 * 1000, { min: 1000, max: 86400000 });
@@ -5006,7 +4999,6 @@ app.get("/api/admin/integrations/status", requireAdmin, async (req, res) => {
           bookingTemplateConfigured: wa.hasBookingTemplate,
           waMeFallbackActive: true,
         },
-        digilocker: getDigiLockerReadiness(),
       },
       recentPayments,
       recentNotifications,
@@ -5107,7 +5099,6 @@ app.get("/api/kyc/me", requireAuth, async (req, res) => {
       kycVerified: Boolean(req.authUser.kycVerified),
       profile: sanitizeKycProfileForClient(profile),
       documents,
-      digilocker: getDigiLockerReadiness(),
     });
   } catch (err) {
     console.error("[GET /api/kyc/me]", err.message);
@@ -5455,92 +5446,10 @@ app.post("/api/kyc/submit", requireAuth, async (req, res) => {
   }
 });
 
-// POST /api/kyc/digilocker/start (Fail-closed until official DigiLocker specs & credentials are configured)
-app.post("/api/kyc/digilocker/start", noStoreMiddleware, requireAuth, async (req, res) => {
-  try {
-    setNoStoreHeaders(res);
-
-    // Per-user rate limit keyed strictly on server-verified session user ID (never client input)
-    const rate = digilockerStartLimiter.check(`user:${req.authUser.id}`);
-    if (!rate.allowed) {
-      res.setHeader("Retry-After", String(rate.retryAfterSec));
-      return res.status(429).json({
-        error: "Too many DigiLocker verification attempts. Please wait a few minutes and try again.",
-        code: "RATE_LIMITED",
-      });
-    }
-
-    // Check readiness FIRST (fail closed before any booking DB lookup while disabled)
-    const readiness = getDigiLockerReadiness();
-    if (!readiness.configured || !readiness.callbackEnabled) {
-      return res.status(503).json({
-        error: readiness.message,
-        code: "DIGILOCKER_UNAVAILABLE",
-        digilocker: {
-          configured: false,
-          status: "unavailable",
-          callbackEnabled: false,
-          message: readiness.message,
-        },
-      });
-    }
-
-    const bookingRef = req.body?.booking_reference ? String(req.body.booking_reference).trim() : null;
-    if (bookingRef) {
-      const ownership = await verifyCustomerBookingOwnership(pool, {
-        customerId: req.authUser.id,
-        customerEmail: req.authUser.email,
-        bookingReference: bookingRef,
-      });
-      if (!ownership.ok) {
-        return res.status(ownership.status).json({ error: ownership.error, code: ownership.code });
-      }
-    }
-
-    // Fail closed until official approved endpoint specifications are wired
-    return res.status(503).json({
-      error: "Official DigiLocker authorization flow is pending official endpoint specification.",
-      code: "DIGILOCKER_UNAVAILABLE",
-    });
-  } catch (err) {
-    console.error("[POST /api/kyc/digilocker/start]", err.message);
-    res.status(503).json({ error: "Unable to initiate DigiLocker verification right now." });
-  }
-});
-
-// GET /api/kyc/digilocker/callback (Disabled / fail-closed until official DigiLocker specs & credentials are supplied)
-app.get("/api/kyc/digilocker/callback", noStoreMiddleware, (req, res, next) => {
-  const ip = String(req.ip || req.socket?.remoteAddress || "unknown");
-  const rate = digilockerCallbackLimiter.check(`ip:${ip}`);
-  if (!rate.allowed) {
-    res.setHeader("Retry-After", String(rate.retryAfterSec));
-    return res.status(429).json({
-      error: "Too many callback requests. Please wait before trying again.",
-      code: "RATE_LIMITED",
-    });
-  }
-  return next();
-}, requireAuth, async (req, res) => {
-  setNoStoreHeaders(res);
-  const readiness = getDigiLockerReadiness();
-  const check = validateCallbackPreconditions({
-    query: req.query || {},
-    authenticatedUser: req.authUser,
-    readiness,
-  });
-  return res.status(check.ok ? 503 : check.status).json({
-    error: check.ok
-      ? "Official DigiLocker callback is disabled until official endpoint specifications are supplied."
-      : check.error,
-    code: check.ok ? "DIGILOCKER_UNAVAILABLE" : check.code,
-  });
-});
-
 // GET /api/admin/kyc (Admin-only KYC review queue)
 app.get("/api/admin/kyc", requireAdmin, async (req, res) => {
   try {
-    const digilockerReadiness = getDigiLockerReadiness();
-    if (!pool) return res.json({ submissions: [], digilockerReadiness });
+    if (!pool) return res.json({ submissions: [] });
     const statusFilter = String(req.query.status || "all").trim();
     const params = [];
     let whereSql = "";
@@ -5572,7 +5481,6 @@ app.get("/api/admin/kyc", requireAdmin, async (req, res) => {
         customer_kyc_verified: Boolean(r.customer_kyc_verified),
         document_count: Number(r.document_count || 0),
       })),
-      digilockerReadiness,
     });
   } catch (err) {
     console.error("[GET /api/admin/kyc]", err.message);

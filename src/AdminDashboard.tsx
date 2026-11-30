@@ -2811,13 +2811,6 @@ function AdminKycReviewSection({
   onToast: (text: string, tone?: "info" | "error") => void;
 }) {
   const [submissions, setSubmissions] = useState<any[]>([]);
-  const [digilockerReadiness, setDigilockerReadiness] = useState<{
-    configured: boolean;
-    sandboxReady: boolean;
-    environment: string;
-    status: string;
-    autoApprovalEnabled: boolean;
-  } | null>(null);
   const [statusFilter, setStatusFilter] = useState("all");
   const [loading, setLoading] = useState(true);
   const [selectedDetail, setSelectedDetail] = useState<{
@@ -2839,9 +2832,6 @@ function AdminKycReviewSection({
       const data = await res.json().catch(() => null);
       if (res.ok && Array.isArray(data?.submissions)) {
         setSubmissions(data.submissions);
-      }
-      if (res.ok && data?.digilockerReadiness) {
-        setDigilockerReadiness(data.digilockerReadiness);
       }
     } finally {
       setLoading(false);
@@ -2934,30 +2924,6 @@ function AdminKycReviewSection({
           <option value="draft">Draft</option>
         </select>
       </div>
-
-      {digilockerReadiness && (
-        <div
-          className="dash-note-box"
-          style={{
-            marginTop: "0.75rem",
-            marginBottom: "0.5rem",
-            justifyContent: "space-between",
-            alignItems: "center",
-            flexWrap: "wrap",
-            gap: "0.5rem",
-          }}
-        >
-          <span style={{ fontSize: "0.84rem" }}>
-            <strong>DigiLocker Integration:</strong>{" "}
-            {digilockerReadiness.configured ? "Configured" : "Not Configured"} ·{" "}
-            <strong>Sandbox Readiness:</strong>{" "}
-            {digilockerReadiness.sandboxReady ? "Ready" : "Not Ready"}
-          </span>
-          <span className="text-muted" style={{ fontSize: "0.8rem" }}>
-            Manual Admin Review Required · Auto-Approval Disabled
-          </span>
-        </div>
-      )}
 
       {loading ? (
         <p className="text-muted" style={{ padding: "1rem 0" }}>Loading KYC submissions…</p>
@@ -3064,24 +3030,11 @@ function AdminKycReviewSection({
               <div className="admin-detail-item">
                 <span>Verification Source</span>
                 <strong>
-                  {selectedDetail.profile.digilocker_verified
-                    ? "Official DigiLocker"
-                    : selectedDetail.profile.identity_method === "passport"
-                      ? "International Passport Upload"
-                      : "Manual Customer Upload"}
+                  {selectedDetail.profile.identity_method === "passport"
+                    ? "International Passport Upload"
+                    : "Manual Customer Upload"}
                 </strong>
               </div>
-              {selectedDetail.profile.digilocker_verified && (
-                <div className="admin-detail-item">
-                  <span>DigiLocker Consent &amp; Timestamp</span>
-                  <strong>
-                    {selectedDetail.profile.digilocker_consent_id || "Consent Recorded"} ·{" "}
-                    {selectedDetail.profile.digilocker_verified_at
-                      ? String(selectedDetail.profile.digilocker_verified_at).slice(0, 19).replace("T", " ")
-                      : "—"}
-                  </strong>
-                </div>
-              )}
               <div className="admin-detail-item admin-detail-item--full">
                 <span>Residential Address</span>
                 <strong>{selectedDetail.profile.residential_address || "—"}</strong>
@@ -3106,9 +3059,7 @@ function AdminKycReviewSection({
                     <tr key={doc.id}>
                       <td><strong>{String(doc.document_type).replace(/_/g, " ")}</strong></td>
                       <td>
-                        <span className="badge-tag">
-                          {doc.verification_source === "digilocker" ? "DigiLocker" : "Customer Upload"}
-                        </span>
+                        <span className="badge-tag">Customer Upload</span>
                       </td>
                       <td>{doc.mime_type}</td>
                       <td>{Math.max(1, Math.round(Number(doc.file_size_bytes || 0) / 1024))} KB</td>
