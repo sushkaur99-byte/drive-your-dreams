@@ -1785,6 +1785,15 @@ export function OffersPage({ onOpenBooking: _onOpenBooking }: { onOpenBooking?: 
                   <div className="offer-showcase-badge">{offer.badge}</div>
                   <div className="offer-showcase-header">
                     <span className="offer-discount">{offer.discount}</span>
+                    {offer.tag && (
+                      <motion.span
+                        className="offer-code-pill"
+                        transition={{ duration: 0.2 }}
+                        whileHover={{ scale: 1.05 }}
+                      >
+                        {offer.tag}
+                      </motion.span>
+                    )}
                   </div>
                   <h3>{offer.title}</h3>
                   <p>{offer.description}</p>

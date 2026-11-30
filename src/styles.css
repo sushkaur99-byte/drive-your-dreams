@@ -6042,8 +6042,14 @@ select.field-input {
 /* Offers Showcase */
 .offers-showcase-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(22rem, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 1.75rem;
+}
+
+@media (max-width: 1024px) {
+  .offers-showcase-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 .offer-showcase-card {
@@ -6052,6 +6058,8 @@ select.field-input {
   border-radius: 12px;
   padding: 1.75rem;
   position: relative;
+  display: flex;
+  flex-direction: column;
   box-shadow: 0 4px 16px rgba(43, 26, 18, 0.04);
 }
 
@@ -6069,14 +6077,17 @@ select.field-input {
 
 .offer-showcase-header {
   display: flex;
-  gap: 0.75rem;
+  flex-wrap: wrap;
+  gap: 0.65rem;
   align-items: center;
+  margin-top: 0.85rem;
   margin-bottom: 0.75rem;
 }
 
 .offer-discount {
-  font-size: 1.5rem;
+  font-size: 1.35rem;
   font-weight: 800;
+  line-height: 1.15;
   color: #7A2330;
 }
 
@@ -6086,8 +6097,9 @@ select.field-input {
   padding: 0.25rem 0.65rem;
   border-radius: 4px;
   font-weight: 700;
-  font-size: 0.85rem;
+  font-size: 0.78rem;
   letter-spacing: 0.08em;
+  white-space: nowrap;
 }
 
 .offer-showcase-card h3 {
@@ -6108,8 +6120,10 @@ select.field-input {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 0.75rem;
   border-top: 1px solid #F6F0E7;
   padding-top: 1rem;
+  margin-top: auto;
 }
 
 .offer-validity-text {
