@@ -298,6 +298,226 @@ function formatPaymentMethodLabel(method?: string | null): string {
   }
 }
 
+type PromotionalOffer = {
+  id: string;
+  title: string;
+  description: string;
+  discountType: "percentage" | "flat";
+  discountValue: number;
+  validFrom: string;
+  validUntil: string;
+  minBookingAmount: number | null;
+  eligibilityConditions: string[];
+  termsAndConditions: string[];
+};
+
+function formatOfferDate(iso: string): string {
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) return iso;
+  return parsed.toLocaleDateString("en-IN", {
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+  });
+}
+
+function isOfferCurrentlyValid(offer: PromotionalOffer, nowMs = Date.now()): boolean {
+  const fromMs = new Date(offer.validFrom).getTime();
+  const untilMs = new Date(offer.validUntil).getTime();
+  if (!Number.isFinite(fromMs) || !Number.isFinite(untilMs)) return false;
+  return nowMs >= fromMs && nowMs <= untilMs && offer.discountValue > 0;
+}
+
+function CustomerOffersSection() {
+  const [offers, setOffers] = useState<PromotionalOffer[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [reloadNonce, setReloadNonce] = useState(0);
+
+  useEffect(() => {
+    if (IS_FRONTEND_PREVIEW_MODE) {
+      setOffers([]);
+      setError(null);
+      setLoading(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    setLoading(true);
+    setError(null);
+
+    fetch("/api/offers", { credentials: "include", signal: controller.signal })
+      .then(async (res) => {
+        const data = await res.json().catch(() => null);
+        if (!res.ok) {
+          throw new Error(data?.error || "Unable to load promotional offers right now.");
+        }
+        const rawList = Array.isArray(data?.offers) ? (data.offers as PromotionalOffer[]) : [];
+        const verified = rawList.filter((item) => isOfferCurrentlyValid(item));
+        setOffers(verified);
+      })
+      .catch((err) => {
+        if (err?.name === "AbortError") return;
+        setError(err instanceof Error ? err.message : "Unable to load promotional offers right now.");
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) {
+          setLoading(false);
+        }
+      });
+
+    return () => controller.abort();
+  }, [reloadNonce]);
+
+  return (
+    <div className="cust-offers-stack">
+      <div className="dash-card">
+        <div className="dash-card-header">
+          <div>
+            <h3>Promotional Offers</h3>
+            <p className="text-muted">
+              Verified seasonal privileges and booking discounts applicable to eligible Lucknow reservations.
+            </p>
+          </div>
+          <span className="cust-offers-count-pill">
+            {loading ? "Checking…" : offers.length === 1 ? "1 Active Offer" : `${offers.length} Active Offers`}
+          </span>
+        </div>
+
+        {loading && (
+          <div className="cust-offers-state-box" role="status" aria-live="polite">
+            <Sparkles size={18} className="text-gold" />
+            <span>Checking active promotional offers…</span>
+          </div>
+        )}
+
+        {!loading && error && (
+          <div className="cust-offers-error-box" role="alert">
+            <div className="cust-offers-error-copy">
+              <AlertCircle size={18} />
+              <span>{error}</span>
+            </div>
+            <button
+              className="button button--outline button--sm"
+              onClick={() => setReloadNonce((n) => n + 1)}
+              type="button"
+            >
+              Retry
+            </button>
+          </div>
+        )}
+
+        {!loading && !error && offers.length === 0 && (
+          <div className="cust-offers-empty">
+            <div className="cust-offers-empty-icon" aria-hidden="true">
+              <Gift size={26} />
+            </div>
+            <h4>No active offers right now</h4>
+            <p>
+              There are currently no active promotional campaigns. Every online reservation uses transparent,
+              real-time Lucknow fleet pricing with no hidden markups. For bespoke wedding convoys or corporate
+              engagements, explore our curated packages.
+            </p>
+            <div className="cust-offers-empty-actions">
+              <Link className="button button--navy" to="/fleet">
+                <Car size={16} /> Explore Luxury Fleet
+              </Link>
+              <Link className="button button--outline" to="/offers">
+                View Curated Packages <ExternalLink size={15} />
+              </Link>
+            </div>
+          </div>
+        )}
+
+        {!loading && !error && offers.length > 0 && (
+          <div className="cust-offers-grid">
+            {offers.map((offer) => {
+              const discountLabel =
+                offer.discountType === "percentage"
+                  ? `${offer.discountValue}% OFF`
+                  : `₹${new Intl.NumberFormat("en-IN").format(offer.discountValue)} OFF`;
+
+              return (
+                <article className="cust-offer-card" key={offer.id}>
+                  <div className="cust-offer-card-top">
+                    <span className="cust-offer-badge">{discountLabel}</span>
+                    <span className="cust-offer-validity">
+                      <CalendarDays size={14} /> Valid {formatOfferDate(offer.validFrom)} –{" "}
+                      {formatOfferDate(offer.validUntil)}
+                    </span>
+                  </div>
+
+                  <h4 className="cust-offer-title">{offer.title}</h4>
+                  <p className="cust-offer-desc">{offer.description}</p>
+
+                  {offer.minBookingAmount !== null && offer.minBookingAmount > 0 && (
+                    <div className="cust-offer-meta-row">
+                      <span className="cust-offer-meta-pill">
+                        Min. booking: ₹{new Intl.NumberFormat("en-IN").format(offer.minBookingAmount)}
+                      </span>
+                    </div>
+                  )}
+
+                  {offer.eligibilityConditions.length > 0 && (
+                    <div className="cust-offer-section">
+                      <span className="cust-offer-section-label">Eligibility</span>
+                      <ul className="cust-offer-list">
+                        {offer.eligibilityConditions.map((cond, idx) => (
+                          <li key={idx}>
+                            <CheckCircle2 size={14} />
+                            <span>{cond}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+
+                  {offer.termsAndConditions.length > 0 && (
+                    <details className="cust-offer-terms">
+                      <summary>Terms &amp; Conditions</summary>
+                      <ul>
+                        {offer.termsAndConditions.map((term, idx) => (
+                          <li key={idx}>{term}</li>
+                        ))}
+                      </ul>
+                    </details>
+                  )}
+
+                  <div className="cust-offer-card-footer">
+                    <Link className="button button--navy button--sm" to="/fleet">
+                      Explore Eligible Fleet
+                    </Link>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      <div className="dash-card">
+        <div className="dash-card-header">
+          <div>
+            <h3>Awadh Royal Rewards</h3>
+            <p className="text-muted">Rewards programme coming soon.</p>
+          </div>
+          <div className="rewards-pill">
+            <Sparkles size={16} /> Coming Soon
+          </div>
+        </div>
+
+        <div className="dash-note-box" style={{ marginTop: "0.75rem" }}>
+          <ShieldCheck size={18} className="text-gold" />
+          <p style={{ margin: 0 }}>
+            Our member loyalty points ledger is not active yet. We never display estimated points or unverified
+            coupon codes — once the programme launches, verified benefits will appear here automatically.
+          </p>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export function CustomerDashboard({
   onOpenBooking: _onOpenBooking,
   onOpenLogin,
@@ -1076,24 +1296,7 @@ export function CustomerDashboard({
             key="customer-rewards"
             variants={tabContentVariants}
           >
-            <div className="dash-card">
-              <div className="dash-card-header">
-                <div>
-                  <h3>Awadh Royal Rewards</h3>
-                  <p className="text-muted">Rewards programme coming soon.</p>
-                </div>
-                <div className="rewards-pill">
-                  <Sparkles size={16} /> Coming Soon
-                </div>
-              </div>
-
-              <div className="dash-note-box" style={{ marginTop: "0.75rem" }}>
-                <Gift size={18} className="text-gold" />
-                <p style={{ margin: 0 }}>
-                  Our loyalty points ledger and digital promotional codes are not active yet. All online bookings use transparent, real-time fleet pricing. For bespoke wedding or corporate packages, please reach out to our Lucknow concierge desk.
-                </p>
-              </div>
-            </div>
+            <CustomerOffersSection />
           </motion.div>
         )}
 

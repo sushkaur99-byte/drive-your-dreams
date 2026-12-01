@@ -55,6 +55,7 @@ import {
   readDecryptedKycDocument,
   storeEncryptedKycDocument,
 } from "./server/kyc-storage.js";
+import { getActivePromotionalOffers } from "./server/offers.js";
 import {
   buildAllowedCorsOrigins,
   buildHelmetCspDirectives,
@@ -4289,6 +4290,17 @@ app.get("/api/stats", requireAdmin, async (req, res) => {
     console.error("[GET /api/stats]", err.message);
     res.status(503).json({ error: "Unable to load dashboard statistics." });
   }
+});
+
+// GET /api/offers (Returns only verified, currently active promotional offers; never fabricates campaigns)
+app.get("/api/offers", (_req, res) => {
+  const now = new Date();
+  const offers = getActivePromotionalOffers([], { now });
+  res.json({
+    offers,
+    rewardsProgrammeStatus: "coming_soon",
+    evaluatedAt: now.toISOString(),
+  });
 });
 
 // GET /api/services
