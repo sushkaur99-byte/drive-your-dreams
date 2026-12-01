@@ -5148,7 +5148,7 @@ app.put("/api/kyc/profile", requireAuth, async (req, res) => {
       b.passport_expiry_date && /^\d{4}-\d{2}-\d{2}$/.test(String(b.passport_expiry_date))
         ? String(b.passport_expiry_date)
         : null;
-    const idpRequired = customerType === "international" ? Boolean(b.idp_required) : false;
+    const idpRequired = customerType === "international";
     const idpLast4 = b.idp_number ? extractLast4(b.idp_number) : b.idp_number_last4 ? extractLast4(b.idp_number_last4) : null;
     const idpExpiryDate =
       b.idp_expiry_date && /^\d{4}-\d{2}-\d{2}$/.test(String(b.idp_expiry_date))
@@ -5415,16 +5415,19 @@ app.post("/api/kyc/submit", requireAuth, async (req, res) => {
       if (!uploadedTypes.has("indian_dl_front")) {
         return res.status(400).json({ error: "Please upload your Driving Licence (Front) before submitting." });
       }
-      if (!uploadedTypes.has("aadhaar_front") && !uploadedTypes.has("pan_card")) {
-        return res.status(400).json({ error: "Please upload either your Aadhaar Card (Front) or PAN Card before submitting." });
+      if (!uploadedTypes.has("aadhaar_front")) {
+        return res.status(400).json({ error: "Please upload your Aadhaar Card (Front) before submitting." });
+      }
+      if (!uploadedTypes.has("pan_card")) {
+        return res.status(400).json({ error: "Please upload your PAN Card before submitting." });
       }
     } else {
       if (!uploadedTypes.has("passport_front")) {
-        return res.status(400).json({ error: "International customers must upload their Passport (Front) before submitting." });
+        return res.status(400).json({ error: "International customers must upload their Passport (Bio Page / Front) before submitting." });
       }
-      if (!uploadedTypes.has("foreign_dl") && !uploadedTypes.has("idp_document")) {
+      if (!uploadedTypes.has("idp_document")) {
         return res.status(400).json({
-          error: "International customers must upload their Foreign Driving Licence or International Driving Permit.",
+          error: "International customers must upload their International Driving Permit (IDP) before submitting.",
         });
       }
     }

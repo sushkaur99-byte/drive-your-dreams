@@ -2013,7 +2013,7 @@ function CustomerKycSection({
         passport_number: passportNumber.trim() || undefined,
         passport_country: passportCountry.trim(),
         passport_expiry_date: passportExpiryDate || null,
-        idp_required: customerType === "international" && Boolean(idpNumber.trim() || latestDocByType.has("idp_document")),
+        idp_required: customerType === "international",
         idp_number: idpNumber.trim() || undefined,
         idp_expiry_date: idpExpiryDate || null,
       }),
@@ -2091,6 +2091,31 @@ function CustomerKycSection({
     e.preventDefault();
     if (isLocked || submitting) return;
     setNotice(null);
+
+    if (customerType === "indian") {
+      if (!latestDocByType.has("indian_dl_front")) {
+        setNotice({ tone: "error", text: "Please upload your Driving Licence (Front) before submitting." });
+        return;
+      }
+      if (!latestDocByType.has("aadhaar_front")) {
+        setNotice({ tone: "error", text: "Please upload your Aadhaar Card (Front) before submitting." });
+        return;
+      }
+      if (!latestDocByType.has("pan_card")) {
+        setNotice({ tone: "error", text: "Please upload your PAN Card before submitting." });
+        return;
+      }
+    } else {
+      if (!latestDocByType.has("passport_front")) {
+        setNotice({ tone: "error", text: "International customers must upload their Passport (Bio Page / Front) before submitting." });
+        return;
+      }
+      if (!latestDocByType.has("idp_document")) {
+        setNotice({ tone: "error", text: "International customers must upload their International Driving Permit (IDP) before submitting." });
+        return;
+      }
+    }
+
     setSubmitting(true);
     try {
       const saved = await saveProfileDraft();
@@ -2115,17 +2140,17 @@ function CustomerKycSection({
   const docSlots =
     customerType === "indian"
       ? [
-          { type: "indian_dl_front", title: "Driving Licence (Front) *", hint: "JPG, PNG, WEBP, PDF ≤ 3 MB" },
+          { type: "indian_dl_front", title: "Driving Licence (Front) *", hint: "Required · JPG, PNG, WEBP, PDF ≤ 3 MB" },
           { type: "indian_dl_back", title: "Driving Licence (Back)", hint: "Optional · JPG, PNG, WEBP, PDF ≤ 3 MB" },
-          { type: "aadhaar_front", title: "Aadhaar Card (Front)", hint: "Required if PAN not uploaded · Encrypted" },
+          { type: "aadhaar_front", title: "Aadhaar Card (Front) *", hint: "Required · Encrypted private storage" },
           { type: "aadhaar_back", title: "Aadhaar Card (Back)", hint: "Optional · Encrypted private storage" },
-          { type: "pan_card", title: "PAN Card", hint: "Accepted as government photo ID · Encrypted" },
+          { type: "pan_card", title: "PAN Card *", hint: "Required · Encrypted private storage" },
         ]
       : [
-          { type: "passport_front", title: "Passport (Bio Page / Front) *", hint: "JPG, PNG, WEBP, PDF ≤ 3 MB" },
+          { type: "passport_front", title: "Passport (Bio Page / Front) *", hint: "Required · JPG, PNG, WEBP, PDF ≤ 3 MB" },
           { type: "passport_back", title: "Passport (Address / Back)", hint: "Optional · JPG, PNG, WEBP, PDF ≤ 3 MB" },
-          { type: "foreign_dl", title: "Foreign Driving Licence *", hint: "Required with or without IDP" },
-          { type: "idp_document", title: "International Driving Permit (IDP)", hint: "Recommended for international drivers" },
+          { type: "idp_document", title: "International Driving Permit (IDP) *", hint: "Required · JPG, PNG, WEBP, PDF ≤ 3 MB" },
+          { type: "foreign_dl", title: "Foreign Driving Licence", hint: "Optional · JPG, PNG, WEBP, PDF ≤ 3 MB" },
         ];
 
   return (
