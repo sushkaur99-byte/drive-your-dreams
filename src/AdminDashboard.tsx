@@ -297,6 +297,11 @@ export function AdminDashboard({ onOpenLogin }: { onOpenLogin?: () => void }) {
   const [showTestimonialModal, setShowTestimonialModal] = useState(false);
   const [savingSettings, setSavingSettings] = useState(false);
   const [integrationHealth, setIntegrationHealth] = useState<AdminIntegrationHealth | null>(null);
+  const [vendorDocModal, setVendorDocModal] = useState<{
+    vehicleName: string;
+    loading: boolean;
+    documents: Array<{ id: string; document_type: string; mime_type: string; file_size_bytes: number; uploaded_at: string }>;
+  } | null>(null);
 
   const isAdmin = Boolean(user && user.role === "admin");
 
@@ -614,12 +619,6 @@ export function AdminDashboard({ onOpenLogin }: { onOpenLogin?: () => void }) {
     showToast(`Recorded ₹${new Intl.NumberFormat("en-IN").format(amount)} payout for ${businessName}.`);
     await loadAdminData();
   }
-
-  const [vendorDocModal, setVendorDocModal] = useState<{
-    vehicleName: string;
-    loading: boolean;
-    documents: Array<{ id: string; document_type: string; mime_type: string; file_size_bytes: number; uploaded_at: string }>;
-  } | null>(null);
 
   async function openVendorVehicleDocs(vehicleId: string | undefined, vehicleName: string) {
     if (!vehicleId) {
