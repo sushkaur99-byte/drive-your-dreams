@@ -317,7 +317,6 @@ export function HomePage({
     <div className="home-page">
       {/* Hero Section: Deep Navy & Electric Cobalt Cinema Composition */}
       <section className="home-hero">
-        <div aria-hidden="true" className="home-hero-jali" />
         <div aria-hidden="true" className="home-hero-glow" />
         <div className="home-hero-grid">
           <StaggerGroup className="home-hero-content" delayChildren={0} immediate stagger={0.05}>
