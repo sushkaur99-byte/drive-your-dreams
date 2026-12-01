@@ -1892,7 +1892,7 @@ export function AboutPage() {
     <>
       <PageIntro
         accentArtwork={
-          <div className="page-intro-cream-art">
+          <div className="page-intro-cream-art page-intro-cream-art--about">
             <img
               alt="India map with Lucknow travel hub and iconic Indian heritage monuments"
               decoding="async"

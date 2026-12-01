@@ -9222,6 +9222,56 @@ body {
   mask-image: linear-gradient(90deg, transparent 0%, #000 10%, #000 100%);
 }
 
+/* Match AboutPage cream hero height & proportions to OffersPage hero */
+.page-intro--cream.page-intro:has(.page-intro-cream-art--about) .page-intro-split {
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 1.15fr);
+  min-height: clamp(27rem, 33.5vw, 30.5rem);
+  align-items: center;
+}
+
+.page-intro--cream.page-intro:has(.page-intro-cream-art--about) .page-intro-content {
+  padding-bottom: clamp(2.5rem, 5vh, 3.75rem);
+}
+
+.page-intro--cream.page-intro:has(.page-intro-cream-art--about) .page-intro-artwork {
+  align-self: end;
+  justify-content: flex-end;
+}
+
+.page-intro-cream-art--about {
+  max-width: 680px;
+  -webkit-mask-image:
+    linear-gradient(90deg, transparent 0%, #000 12%, #000 100%),
+    linear-gradient(180deg, transparent 0%, #000 8%, #000 100%);
+  -webkit-mask-composite: source-in;
+  mask-image:
+    linear-gradient(90deg, transparent 0%, #000 12%, #000 100%),
+    linear-gradient(180deg, transparent 0%, #000 8%, #000 100%);
+  mask-composite: intersect;
+}
+
+@media (max-width: 56rem) {
+  .page-intro--cream.page-intro:has(.page-intro-cream-art--about) .page-intro-split {
+    grid-template-columns: 1fr;
+    min-height: auto;
+  }
+
+  .page-intro--cream.page-intro:has(.page-intro-cream-art--about) .page-intro-content {
+    padding-bottom: 0;
+  }
+
+  .page-intro--cream.page-intro:has(.page-intro-cream-art--about) .page-intro-artwork {
+    align-self: center;
+    justify-content: center;
+  }
+
+  .page-intro-cream-art--about {
+    max-width: 100%;
+    -webkit-mask-image: none;
+    mask-image: none;
+  }
+}
+
 
 /* ============================================================================
    COMPLETE MOBILE RESPONSIVENESS OPTIMIZATION LAYER
