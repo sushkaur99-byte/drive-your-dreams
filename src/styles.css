@@ -12826,8 +12826,8 @@ body,
   /* Ultra-compact phones (320px–375px): prevent header brand collision with hamburger */
   .site-header .header-inner {
     gap: 0.5rem;
-    padding-left: 0.85rem;
-    padding-right: 0.85rem;
+    padding-left: 0;
+    padding-right: 0;
   }
 
   .site-header .brand {
@@ -13115,9 +13115,9 @@ body,
     object-position: center;
   }
 
-  /* Compact 2-Column Mobile Footer (~520-620px matching Car4-U compactness) */
+  /* Compact 2-Column Mobile Footer with consistent page-gutter margins */
   .site-footer {
-    padding: 1.75rem 0 4.25rem;
+    padding: 1.75rem var(--page-gutter) 4.25rem;
   }
 
   .footer-grid {
