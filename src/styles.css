@@ -12972,11 +12972,48 @@ body,
   }
 
   .booking-search-grid-light {
+    grid-template-columns: minmax(0, 1fr);
     gap: 0.65rem;
   }
 
   .booking-search-grid-light > .field-row-split {
     gap: 0.55rem;
+    min-width: 0;
+    max-width: 100%;
+    width: 100%;
+  }
+
+  /* Fix iOS Safari native date-input intrinsic width overflow across all booking forms */
+  .booking-search-grid-light > .field-group,
+  .field-row-split > .field-group,
+  .form-field-row,
+  .form-field-row > .form-field,
+  .platform-form-grid > .form-field {
+    min-width: 0;
+    max-width: 100%;
+    width: 100%;
+  }
+
+  .booking-search-grid-light input[type="date"],
+  .field-input[type="date"],
+  .form-field input[type="date"],
+  input[type="date"] {
+    display: block;
+    width: 100% !important;
+    min-width: 0 !important;
+    max-width: 100% !important;
+    inline-size: 100%;
+    min-inline-size: 0;
+    max-inline-size: 100%;
+    box-sizing: border-box;
+    -webkit-appearance: none;
+    appearance: none;
+    text-align: left;
+  }
+
+  input[type="date"]::-webkit-date-and-time-value {
+    text-align: left;
+    margin: 0;
   }
 
   /* Compact Inner Page Intros (Fleet, Services, Contact, Offers, About) */
@@ -13189,6 +13226,11 @@ body,
   :root {
     --header-height: 3.5rem;
     --section-padding: 1.75rem;
+  }
+
+  .booking-search-grid-light > .field-row-split,
+  .field-row-split {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
