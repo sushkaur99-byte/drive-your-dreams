@@ -13229,6 +13229,137 @@ body,
   }
 }
 
+@media (max-width: 767px) {
+  /* Compact, centered mobile Homepage Featured Fleet carousel cards */
+  .editorial-carousel {
+    padding: 0.15rem 0 0.35rem;
+  }
+
+  .editorial-carousel::before,
+  .editorial-carousel::after {
+    width: 1rem;
+    bottom: 2.75rem;
+  }
+
+  .editorial-viewport {
+    padding: 0.35rem calc((100% - clamp(15.75rem, 74vw, 18.5rem)) / 2) 0.55rem;
+  }
+
+  .editorial-track {
+    gap: 0.75rem;
+  }
+
+  .editorial-slide.tier-large,
+  .editorial-slide.tier-medium,
+  .editorial-slide.tier-small,
+  .editorial-slide.tier-medium-plus {
+    width: clamp(15.75rem, 74vw, 18.5rem);
+  }
+
+  .editorial-slide-card {
+    padding: 0.45rem;
+    border-radius: 0.85rem;
+  }
+
+  .editorial-slide-card .editorial-image-frame {
+    aspect-ratio: 16 / 9;
+    margin-bottom: 0;
+    border-radius: 0.65rem;
+  }
+
+  .editorial-slide-card .editorial-image-badge {
+    top: 0.45rem;
+    right: 0.45rem;
+    padding: 0.2rem 0.55rem;
+    font-size: 0.68rem;
+  }
+
+  .editorial-slide-card .editorial-caption {
+    padding: 0.65rem 0.35rem 0.25rem;
+    gap: 0.45rem;
+  }
+
+  .editorial-slide-card .editorial-caption-header {
+    gap: 0.45rem;
+    align-items: baseline;
+  }
+
+  .editorial-slide-card .editorial-year {
+    font-size: 0.7rem;
+    letter-spacing: 0.05em;
+  }
+
+  .editorial-slide-card .editorial-name {
+    font-size: clamp(1.08rem, 4.3vw, 1.25rem);
+    line-height: 1.18;
+    margin-top: 0.12rem;
+  }
+
+  .editorial-slide-card .editorial-price strong {
+    font-size: clamp(0.92rem, 3.7vw, 1.05rem);
+  }
+
+  .editorial-slide-card .editorial-price span {
+    font-size: 0.7rem;
+  }
+
+  .editorial-slide-card .editorial-specs {
+    padding: 0.45rem 0;
+    gap: 0.32rem;
+  }
+
+  .editorial-slide-card .editorial-specs span {
+    padding: 0.18rem 0.42rem;
+    font-size: 0.7rem;
+    border-radius: 0.35rem;
+  }
+
+  .editorial-slide-card .editorial-card-footer {
+    padding-top: 0.15rem;
+  }
+
+  .editorial-slide-card .editorial-details-link {
+    padding: 0.42rem 0.8rem;
+    min-height: 36px;
+    font-size: 0.7rem;
+    border-radius: 0.45rem;
+  }
+
+  .editorial-controls {
+    margin-top: 0.55rem;
+    gap: 0.3rem;
+  }
+
+  .editorial-arrow-btn {
+    width: 2.25rem;
+    height: 2.25rem;
+  }
+
+  .editorial-play-pause-btn {
+    width: 2.1rem;
+    height: 2.1rem;
+  }
+
+  .editorial-dots {
+    gap: 0.1rem;
+  }
+
+  .editorial-dot {
+    min-width: 26px;
+    min-height: 34px;
+    padding: 0.3rem 0.18rem;
+  }
+
+  .editorial-dot-pill {
+    width: 0.48rem;
+    height: 0.48rem;
+  }
+
+  .editorial-dot.is-active .editorial-dot-pill {
+    width: 1.4rem;
+  }
+}
+
 @media (max-width: 480px) {
   :root {
     --header-height: 3.5rem;
