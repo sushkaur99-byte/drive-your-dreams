@@ -13358,6 +13358,58 @@ body,
   .editorial-dot.is-active .editorial-dot-pill {
     width: 1.4rem;
   }
+
+  /* Compact, balanced mobile Homepage Our Rental Services vertical cards */
+  .service-cards-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.75rem;
+    margin-top: 1.25rem;
+    max-width: 22rem;
+    margin-inline: auto;
+  }
+
+  .service-feature-card {
+    padding: 0.8rem 0.85rem 0.85rem;
+    border-radius: 0.85rem;
+  }
+
+  .service-feature-header {
+    margin-bottom: 0.45rem;
+  }
+
+  .service-feature-num {
+    font-size: 0.75rem;
+  }
+
+  .service-feature-icon {
+    width: 2rem;
+    height: 2rem;
+    border-radius: 0.5rem;
+  }
+
+  .service-feature-icon svg {
+    width: 1rem;
+    height: 1rem;
+  }
+
+  .service-feature-card p {
+    font-size: 0.82rem;
+    line-height: 1.42;
+    margin: 0 0 0.45rem;
+  }
+
+  .service-feature-link {
+    font-size: 0.78rem;
+    min-height: 44px;
+    padding: 0.5rem 0;
+    margin: -0.25rem 0 0.2rem;
+  }
+
+  .service-feature-card .service-feature-media {
+    aspect-ratio: 2 / 1;
+    max-height: 132px;
+    border-radius: 0.6rem;
+  }
 }
 
 @media (max-width: 480px) {
