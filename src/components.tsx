@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { forwardRef, useEffect, useRef, useState, type FormEvent } from "react";
 import { Link, NavLink, useLocation, useNavigate } from "react-router-dom";
 import type { ReactNode } from "react";
 import { AnimatePresence, motion } from "motion/react";
@@ -526,20 +526,20 @@ export function SectionHeading({
   );
 }
 
-export function VehicleCard({
-  vehicle,
-  compact = false,
-  querySuffix = "",
-}: {
-  vehicle: Vehicle;
-  compact?: boolean;
-  querySuffix?: string;
-}) {
+export const VehicleCard = forwardRef<
+  HTMLElement,
+  {
+    vehicle: Vehicle;
+    compact?: boolean;
+    querySuffix?: string;
+  }
+>(function VehicleCard({ vehicle, compact = false, querySuffix = "" }, ref) {
   const primaryPhoto = vehicle.photos?.find((photo) => photo.view === "primary");
   const [isFavorite, setIsFavorite] = useState(false);
 
   return (
     <motion.article
+      ref={ref}
       animate="visible"
       className={`vehicle-card${compact ? " vehicle-card--compact" : ""}`}
       exit={{ opacity: 0, scale: 0.96, transition: { duration: 0.2 } }}
@@ -634,7 +634,7 @@ export function VehicleCard({
       </div>
     </motion.article>
   );
-}
+});
 
 export function TextLink({ to, children }: { to: string; children: string }) {
   return (

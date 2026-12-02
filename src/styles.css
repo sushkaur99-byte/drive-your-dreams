@@ -12874,3 +12874,332 @@ body,
     height: 2.85rem;
   }
 }
+
+/* ============================================================================
+   MOBILE SCALING & PROPORTIONS REFINEMENT LAYER (<= 768px ONLY)
+   Fixes oversized mobile typography, hero/card heights, section padding,
+   vehicle photo framing, and footer height without altering desktop (> 768px).
+   ============================================================================ */
+
+@media (max-width: 768px) {
+  :root {
+    --header-height: 3.75rem;
+    --section-padding: 2.25rem;
+    --page-gutter: 1.25rem;
+    --type-2xl: clamp(1.45rem, 5.8vw, 1.85rem);
+    --type-hero: clamp(2rem, 8vw, 2.5rem);
+  }
+
+  /* Compact mobile header */
+  .site-header,
+  .site-header .header-inner {
+    min-height: var(--header-height);
+  }
+
+  .site-header .header-inner {
+    padding-block: 0.4rem;
+  }
+
+  /* Compact Homepage Hero & Promotional Carousel (Car4-U ~2.2x H1/p ratio & 48px CTAs) */
+  .home-hero {
+    min-height: auto;
+  }
+
+  .home-hero-grid {
+    padding: calc(var(--header-height) + 1rem) var(--page-gutter) 2.5rem;
+    gap: 1.2rem;
+  }
+
+  .home-hero-content h1 {
+    font-size: clamp(2rem, 8.5vw, 2.25rem);
+    line-height: 1.1;
+    margin: 0.6rem 0 0.75rem;
+  }
+
+  .home-hero-content p,
+  .home-hero-content > p {
+    font-size: 0.95rem !important;
+    line-height: 1.54;
+    margin-bottom: 1.1rem;
+  }
+
+  .hero-actions {
+    gap: 0.6rem;
+  }
+
+  .hero-actions .button {
+    min-height: 48px;
+    padding: 0.7rem 1.2rem;
+    font-size: 0.9rem;
+  }
+
+  .fleet-cat-tab,
+  .fleet-filter-toggle-btn {
+    min-height: 44px;
+  }
+
+  .hero-services-card-copy {
+    padding: 0.95rem 1rem;
+  }
+
+  .hero-services-card-copy h3 {
+    font-size: 1.1rem;
+    line-height: 1.22;
+    margin-bottom: 0.4rem;
+  }
+
+  .hero-services-card-copy p {
+    font-size: 0.875rem;
+    line-height: 1.48;
+  }
+
+  /* Compact Booking Search Panel */
+  .booking-shell {
+    margin-top: -1.5rem;
+    padding: 0 0.85rem;
+  }
+
+  .booking-panel {
+    padding: 1.05rem 0.95rem;
+  }
+
+  .booking-panel-title {
+    margin-bottom: 0.75rem;
+  }
+
+  .booking-panel-title h2 {
+    font-size: 1.15rem;
+  }
+
+  .booking-search-grid-light {
+    gap: 0.65rem;
+  }
+
+  .booking-search-grid-light > .field-row-split {
+    gap: 0.55rem;
+  }
+
+  /* Compact Inner Page Intros (Fleet, Services, Contact, Offers, About) */
+  .page-intro {
+    min-height: auto;
+    padding: calc(var(--header-height) + 1.35rem) 1rem 1.65rem;
+  }
+
+  .page-intro--with-artwork {
+    padding: calc(var(--header-height) + 1.25rem) 1rem 1.65rem;
+  }
+
+  .page-intro--cream.page-intro:not(.page-intro--image) {
+    padding-top: calc(var(--header-height) + 1.25rem);
+    padding-bottom: 0;
+  }
+
+  .page-intro h1,
+  .page-intro--with-artwork .page-intro-content h1 {
+    font-size: clamp(1.65rem, 7vw, 2.15rem);
+    line-height: 1.12;
+    margin: 0.5rem 0 0.65rem;
+  }
+
+  .page-intro p,
+  .page-intro--with-artwork .page-intro-content p {
+    font-size: 0.9rem;
+    line-height: 1.52;
+  }
+
+  .page-intro-cream-art--offers img,
+  .page-intro-cream-art--about img {
+    max-height: 225px;
+    width: 100%;
+    object-fit: cover;
+    object-position: center bottom;
+  }
+
+  /* Section Headings & Body Copy (Fixes Contact h2 > h1 inversion) */
+  .section h2,
+  .contact-copy h2,
+  .contact-layout h2,
+  .about-content-block h2 {
+    font-size: clamp(1.4rem, 5.8vw, 1.8rem);
+    line-height: 1.18;
+  }
+
+  .section p,
+  .contact-copy p,
+  .about-content-block p {
+    font-size: 0.92rem;
+    line-height: 1.58;
+  }
+
+  /* Fleet Vehicle Cards & Carousels — Locked 16:10 (1.60) Framing & Compact ~430px Card */
+  .vehicle-card .photo-frame,
+  .vehicle-card-media {
+    aspect-ratio: 16 / 10;
+    height: auto;
+    max-height: none;
+    overflow: hidden;
+  }
+
+  .vehicle-card .photo-frame img,
+  .vehicle-card-media img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    object-position: center 55%;
+  }
+
+  .vehicle-card .vehicle-card-body {
+    padding: 0.75rem 0.85rem 0.85rem;
+    gap: 0.25rem;
+  }
+
+  .vehicle-card-title {
+    margin-bottom: 0.2rem;
+  }
+
+  .vehicle-card-title h3 {
+    font-size: 1.05rem;
+    line-height: 1.2;
+  }
+
+  .vehicle-card-price {
+    font-size: 1rem;
+  }
+
+  .vehicle-card-specs {
+    gap: 0.3rem;
+    font-size: 0.8rem;
+    margin: 0.25rem 0;
+  }
+
+  .vehicle-card-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.5rem;
+    margin-top: 0.45rem;
+  }
+
+  .vehicle-card-actions .button {
+    width: 100%;
+    min-height: 44px;
+    padding: 0.5rem 0.65rem;
+    font-size: 0.84rem;
+    justify-content: center;
+  }
+
+  .editorial-slide-card {
+    padding: 0.55rem;
+  }
+
+  .editorial-image-frame {
+    aspect-ratio: 16 / 10;
+  }
+
+  .editorial-photo {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    object-position: center 55%;
+  }
+
+  /* Vehicle Details Gallery — Eliminate Blank White Gap Below Photo */
+  .detail-gallery .detail-gallery-main,
+  .detail-gallery-main {
+    aspect-ratio: 16 / 10 !important;
+  }
+
+  .detail-gallery-main img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    object-position: center;
+  }
+
+  /* Compact 2-Column Mobile Footer (~520-620px matching Car4-U compactness) */
+  .site-footer {
+    padding: 1.75rem 0 4.25rem;
+  }
+
+  .footer-grid {
+    gap: 1rem;
+  }
+
+  .footer-brand p {
+    font-size: 0.85rem;
+    line-height: 1.45;
+    margin-top: 0.45rem;
+  }
+
+  .footer-links {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.85rem 0.9rem;
+  }
+
+  .footer-links ul {
+    gap: 0.2rem;
+  }
+
+  .footer-links h3,
+  .footer-links h4 {
+    font-size: 0.8rem;
+    margin-bottom: 0.35rem;
+  }
+
+  .footer-links a {
+    font-size: 0.84rem;
+    padding-block: 0.15rem;
+  }
+
+  .footer-bottom {
+    margin-top: 1.15rem;
+    padding-top: 0.85rem;
+    font-size: 0.78rem;
+  }
+
+  /* Compact Auth/Booking Modals & Customer/Vendor/Admin Dashboards */
+  .platform-dialog,
+  .heritage-auth-card {
+    padding: 1rem 0.95rem;
+  }
+
+  .dash-title {
+    font-size: clamp(1.2rem, 5vw, 1.45rem);
+    line-height: 1.2;
+  }
+
+  .dash-stat-card {
+    padding: 0.85rem 0.9rem;
+  }
+
+  .dash-stat-value {
+    font-size: 1.35rem;
+  }
+
+  .dash-card h3 {
+    font-size: 1.08rem;
+  }
+
+  .dash-stats-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.65rem;
+  }
+}
+
+@media (max-width: 480px) {
+  :root {
+    --header-height: 3.5rem;
+    --section-padding: 1.75rem;
+  }
+}
+
+@media (max-width: 359px) {
+  :root {
+    --page-gutter: 1rem;
+  }
+
+  .footer-links,
+  .dash-stats-grid,
+  .vehicle-card-actions {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
