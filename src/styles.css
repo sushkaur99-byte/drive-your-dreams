@@ -13874,3 +13874,28 @@ body,
     white-space: normal;
   }
 }
+
+/* Homepage Our Rental Services scroll-triggered slide-up reveal */
+.service-feature-slot.service-reveal {
+  opacity: 0;
+  transform: translate3d(0, 36px, 0);
+  will-change: opacity, transform;
+  transition:
+    opacity 800ms cubic-bezier(0.22, 1, 0.36, 1) var(--service-reveal-delay, 0ms),
+    transform 800ms cubic-bezier(0.22, 1, 0.36, 1) var(--service-reveal-delay, 0ms);
+}
+
+.service-feature-slot.service-reveal.is-revealed {
+  opacity: 1;
+  transform: translate3d(0, 0, 0);
+  will-change: auto;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .service-feature-slot.service-reveal {
+    opacity: 1;
+    transform: none;
+    transition: none;
+    will-change: auto;
+  }
+}
