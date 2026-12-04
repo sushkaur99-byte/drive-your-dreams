@@ -13535,6 +13535,60 @@ body,
     white-space: nowrap;
     justify-content: center;
   }
+
+  /* Compact mobile Fleet search & filter container (<= 767px only) */
+  .fleet-controls {
+    padding: 11px 12px;
+    margin: 0.75rem 0 1rem;
+  }
+
+  .fleet-category-tabs {
+    gap: 6px;
+    margin-bottom: 8px;
+    padding-bottom: 2px;
+  }
+
+  .fleet-cat-tab {
+    min-height: 38px;
+    padding: 6px 12px;
+    font-size: 0.8rem;
+  }
+
+  .fleet-search-bar-row {
+    gap: 8px;
+    margin-bottom: 0;
+  }
+
+  .fleet-controls.is-expanded .fleet-search-bar-row {
+    margin-bottom: 10px;
+  }
+
+  .fleet-search-field {
+    padding: 3px 10px;
+    gap: 7px;
+    min-height: 40px;
+  }
+
+  .fleet-search-field .search-icon {
+    width: 15px;
+    height: 15px;
+    flex-shrink: 0;
+  }
+
+  .fleet-search-field input {
+    min-height: 32px;
+    height: 32px;
+    padding: 0;
+    font-size: 0.84rem;
+  }
+
+  .fleet-controls-toggle,
+  .fleet-search-bar-row > button {
+    min-height: 38px;
+    padding: 6px 12px;
+    font-size: 0.82rem;
+    border-radius: 8px;
+  }
 }
 
 @media (max-width: 480px) {
