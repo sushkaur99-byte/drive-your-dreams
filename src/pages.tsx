@@ -512,12 +512,8 @@ export function HomePage({
                 key={service.number}
                 variants={fadeUpVariant(22, 0.52)}
                 whileHover="hover"
-                whileTap={TACTILE_TAP}
               >
-                <Link
-                  className="service-feature-card"
-                  to={`/services#service-${service.number}`}
-                >
+                <article className="service-feature-card">
                   <div className="service-feature-header">
                     <span className="service-feature-num">{service.number}</span>
                     <motion.div
@@ -550,7 +546,7 @@ export function HomePage({
                       src={service.image}
                     />
                   </div>
-                </Link>
+                </article>
               </motion.div>
             ))}
           </motion.div>
