@@ -14,11 +14,12 @@ import {
   Photo,
   SAME_AS_PICKUP_VALUE,
   SectionHeading,
-  TIME_SLOT_OPTIONS,
+  TimeSlotPicker,
   TextLink,
   VehicleCard,
   formatLocalIsoDate,
   isDoorstepLocation,
+  parseTimeToMinutes,
 } from "./components";
 import { useAuth } from "./auth";
 import { EditorialCarousel } from "./EditorialCarousel";
@@ -1159,6 +1160,23 @@ export function VehicleDetailsPage({ onOpenBooking: _onOpenBooking }: { onOpenBo
       return;
     }
 
+    if (returnDate < pickupDate) {
+      setSubmitError("Return date must be on or after the pickup date.");
+      return;
+    }
+    if (returnDate === pickupDate) {
+      const pMins = parseTimeToMinutes(pickupTime);
+      const rMins = parseTimeToMinutes(returnTime);
+      if (pMins === null || rMins === null) {
+        setSubmitError("Please select valid pickup and return times.");
+        return;
+      }
+      if (rMins <= pMins) {
+        setSubmitError("Return time must be later than pickup time for same-day rentals.");
+        return;
+      }
+    }
+
     submittingRef.current = true;
     setIsSubmitting(true);
 
@@ -1541,13 +1559,14 @@ export function VehicleDetailsPage({ onOpenBooking: _onOpenBooking }: { onOpenBo
                     </div>
                     <div className="form-field">
                       <label>Pickup Time</label>
-                      <select value={pickupTime} onChange={(e) => setPickupTime(e.target.value)}>
-                        {TIME_SLOT_OPTIONS.map((slot) => (
-                          <option key={slot} value={slot}>
-                            {slot}
-                          </option>
-                        ))}
-                      </select>
+                      <TimeSlotPicker
+                        ariaLabel="Pickup Time"
+                        onChange={(next) => {
+                          setPickupTime(next);
+                          setSubmitError(null);
+                        }}
+                        value={pickupTime}
+                      />
                     </div>
                   </div>
 
@@ -1567,13 +1586,14 @@ export function VehicleDetailsPage({ onOpenBooking: _onOpenBooking }: { onOpenBo
                     </div>
                     <div className="form-field">
                       <label>Return Time</label>
-                      <select value={returnTime} onChange={(e) => setReturnTime(e.target.value)}>
-                        {TIME_SLOT_OPTIONS.map((slot) => (
-                          <option key={slot} value={slot}>
-                            {slot}
-                          </option>
-                        ))}
-                      </select>
+                      <TimeSlotPicker
+                        ariaLabel="Return Time"
+                        onChange={(next) => {
+                          setReturnTime(next);
+                          setSubmitError(null);
+                        }}
+                        value={returnTime}
+                      />
                     </div>
                   </div>
 

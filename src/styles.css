@@ -13634,3 +13634,33 @@ body,
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* Custom Time Picker inside Booking Search & Vehicle Reservation forms */
+.custom-time-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  width: 100%;
+  min-width: 0;
+}
+
+.custom-time-picker > select,
+.custom-time-picker > .custom-time-input {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+.custom-time-picker > .custom-time-input {
+  inline-size: 100%;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.custom-time-picker > .custom-time-input::-webkit-date-and-time-value {
+  text-align: left;
+  margin: 0;
+}
