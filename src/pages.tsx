@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import {
@@ -304,6 +304,52 @@ function vehicleMatchesFilters(vehicle: Vehicle, filters: FleetFilterValues): bo
   );
 }
 
+function ServiceRevealSlot({
+  index,
+  children,
+}: {
+  index: number;
+  children: ReactNode;
+}) {
+  const slotRef = useRef<HTMLDivElement>(null);
+  const [isRevealed, setIsRevealed] = useState<boolean>(() =>
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  );
+
+  useEffect(() => {
+    if (isRevealed) return;
+    const node = slotRef.current;
+    if (!node || typeof IntersectionObserver === "undefined") {
+      setIsRevealed(true);
+      return;
+    }
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setIsRevealed(true);
+          observer.disconnect();
+        }
+      },
+      { threshold: 0.15 }
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [isRevealed]);
+
+  return (
+    <div
+      className={`service-feature-slot service-reveal${isRevealed ? " is-revealed" : ""}`}
+      ref={slotRef}
+      style={{ "--service-reveal-delay": `${(index % 3) * 110}ms` } as CSSProperties}
+    >
+      {children}
+    </div>
+  );
+}
+
 // ============================================================================
 // 1. HOME PAGE
 // ============================================================================
@@ -501,43 +547,24 @@ export function HomePage({
               </p>
             </StaggerItem>
           </StaggerGroup>
-          <motion.div
-            className="service-cards-grid"
-            initial="hidden"
-            variants={staggerContainer(0.07, 0.04)}
-            viewport={VIEWPORT_ONCE}
-            whileInView="visible"
-          >
-            {homeServices.map((service) => (
-              <motion.div
-                className="service-feature-slot"
-                key={service.number}
-                variants={fadeUpVariant(22, 0.52)}
-                whileHover="hover"
-              >
+          <div className="service-cards-grid">
+            {homeServices.map((service, index) => (
+              <ServiceRevealSlot index={index} key={service.number}>
                 <article className="service-feature-card">
                   <div className="service-feature-header">
                     <span className="service-feature-num">{service.number}</span>
-                    <motion.div
-                      className="service-feature-icon"
-                      transition={{ duration: 0.24, ease: LUXURY_EASE }}
-                      variants={{ hover: { scale: 1.1, rotate: -4 } }}
-                    >
+                    <div className="service-feature-icon">
                       <Icon name={service.icon} />
-                    </motion.div>
+                    </div>
                   </div>
                   <div className="service-feature-body">
                     <h3 className="service-feature-title-sr">{service.label}</h3>
                     <p>{service.desc}</p>
                     <span className="service-feature-link">
                       Learn more{" "}
-                      <motion.span
-                        style={{ display: "inline-flex" }}
-                        transition={{ duration: 0.2, ease: LUXURY_EASE }}
-                        variants={{ hover: { x: 4 } }}
-                      >
+                      <span style={{ display: "inline-flex" }}>
                         <ArrowRight size={14} />
-                      </motion.span>
+                      </span>
                     </span>
                   </div>
                   <div className="service-feature-media">
@@ -549,9 +576,9 @@ export function HomePage({
                     />
                   </div>
                 </article>
-              </motion.div>
+              </ServiceRevealSlot>
             ))}
-          </motion.div>
+          </div>
         </div>
       </section>
 
