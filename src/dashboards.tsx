@@ -600,10 +600,17 @@ export function CustomerDashboard({
   );
 
   const userId = user?.id || null;
+  const userRole = user?.role || null;
   const userKycVerified = Boolean(user?.kycVerified);
 
   useEffect(() => {
-    if (!userId) {
+    if (!authLoading && userRole === "admin") {
+      navigate("/admin", { replace: true });
+    }
+  }, [authLoading, userRole, navigate]);
+
+  useEffect(() => {
+    if (!userId || userRole === "admin") {
       setBookings([]);
       return;
     }
@@ -622,7 +629,7 @@ export function CustomerDashboard({
         .catch(() => {});
     }
     return () => controller.abort();
-  }, [userId, userKycVerified]);
+  }, [userId, userRole, userKycVerified]);
 
   async function handleCancelOwnBooking(bookingReference: string) {
     if (cancellingRef) return;
@@ -751,6 +758,28 @@ export function CustomerDashboard({
                 Login / Sign Up
               </button>
             )}
+            <Link className="button button--outline" to="/">
+              Return to Homepage
+            </Link>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (user.role === "admin") {
+    return (
+      <div className="dash-auth-gate">
+        <div className="dash-auth-gate-card">
+          <span className="eyebrow">Admin Account · Portal Separation</span>
+          <h1>Admin Portal Access Only</h1>
+          <p>
+            You are signed in as administrator <strong>{user.email}</strong>. Administrator accounts use the Admin Portal and cannot access the Customer Portal.
+          </p>
+          <div className="dash-auth-gate-actions">
+            <Link className="button button--navy" to="/admin">
+              Go to Admin Portal
+            </Link>
             <Link className="button button--outline" to="/">
               Return to Homepage
             </Link>

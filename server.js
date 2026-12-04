@@ -1008,6 +1008,29 @@ async function requireAuth(req, res, next) {
   }
 }
 
+/**
+ * Requires an active non-admin authenticated user session for Customer Portal features.
+ * Admin accounts are strictly separated from customer-only portal endpoints.
+ */
+async function requireCustomerPortalAccess(req, res, next) {
+  try {
+    const user = await resolveAuthenticatedUser(req);
+    if (!user) {
+      return res.status(401).json({ error: "Authentication required. Please log in." });
+    }
+    if (user.role === "admin") {
+      return res.status(403).json({
+        error: "Administrator accounts cannot access Customer Portal features. Please use the Admin Portal.",
+      });
+    }
+    req.authUser = user;
+    next();
+  } catch (err) {
+    console.error("[requireCustomerPortalAccess]", err.message);
+    res.status(503).json({ error: "Authentication service is temporarily unavailable." });
+  }
+}
+
 async function findVendorByCustomerId(customerId) {
   if (!customerId || !pool) return null;
   const result = await pool.query(
@@ -1425,12 +1448,9 @@ app.post("/api/auth/reset-password", async (req, res) => {
 });
 
 // GET /api/auth/my-bookings (Protected — returns ONLY authenticated customer's actual bookings)
-app.get("/api/auth/my-bookings", async (req, res) => {
+app.get("/api/auth/my-bookings", requireCustomerPortalAccess, async (req, res) => {
   try {
-    const user = await resolveAuthenticatedUser(req);
-    if (!user) {
-      return res.status(401).json({ error: "Authentication required. Please log in to view your bookings." });
-    }
+    const user = req.authUser;
 
     if (pool) {
       const result = await pool.query(
@@ -1482,12 +1502,9 @@ app.get("/api/auth/my-bookings", async (req, res) => {
 });
 
 // PATCH /api/auth/profile (Protected — customer updates ONLY their own contact profile)
-app.patch("/api/auth/profile", async (req, res) => {
+app.patch("/api/auth/profile", requireCustomerPortalAccess, async (req, res) => {
   try {
-    const user = await resolveAuthenticatedUser(req);
-    if (!user) {
-      return res.status(401).json({ error: "Authentication required. Please log in to update your profile." });
-    }
+    const user = req.authUser;
 
     const fullName = String(req.body?.fullName ?? user.fullName ?? "").trim();
     const phone = String(req.body?.phone ?? user.phone ?? "").trim();
@@ -1537,12 +1554,9 @@ app.patch("/api/auth/profile", async (req, res) => {
 });
 
 // POST /api/auth/my-bookings/:reference/cancel (Protected — customer cancels ONLY their own eligible booking)
-app.post("/api/auth/my-bookings/:reference/cancel", async (req, res) => {
+app.post("/api/auth/my-bookings/:reference/cancel", requireCustomerPortalAccess, async (req, res) => {
   try {
-    const user = await resolveAuthenticatedUser(req);
-    if (!user) {
-      return res.status(401).json({ error: "Authentication required. Please log in to manage your bookings." });
-    }
+    const user = req.authUser;
 
     const ref = String(req.params.reference || "").trim().toUpperCase();
     if (!ref) {
@@ -4919,7 +4933,7 @@ app.post("/api/admin/bookings/:id/payments", requireAdmin, async (req, res) => {
 });
 
 // GET /api/auth/my-bookings/:reference/payments (Customer strictly read-only payment status & history)
-app.get("/api/auth/my-bookings/:reference/payments", requireAuth, async (req, res) => {
+app.get("/api/auth/my-bookings/:reference/payments", requireCustomerPortalAccess, async (req, res) => {
   try {
     if (!pool) return res.status(503).json({ error: "Database connection required." });
     const ref = String(req.params.reference || "").trim().toUpperCase();
@@ -5090,7 +5104,7 @@ async function writeKycAuditLog(db, { profileId, actorId, actorRole, action, met
 }
 
 // GET /api/kyc/me (Authenticated customer's own KYC profile & document metadata only)
-app.get("/api/kyc/me", requireAuth, async (req, res) => {
+app.get("/api/kyc/me", requireCustomerPortalAccess, async (req, res) => {
   try {
     if (!pool) return res.status(503).json({ error: "Database connection required." });
     const profileRes = await pool.query(
@@ -5121,7 +5135,7 @@ app.get("/api/kyc/me", requireAuth, async (req, res) => {
 });
 
 // PUT /api/kyc/profile (Customer creates/updates own draft or rejected KYC profile)
-app.put("/api/kyc/profile", requireAuth, async (req, res) => {
+app.put("/api/kyc/profile", requireCustomerPortalAccess, async (req, res) => {
   try {
     if (!pool) return res.status(503).json({ error: "Database connection required." });
     const b = req.body || {};
@@ -5292,7 +5306,7 @@ app.put("/api/kyc/profile", requireAuth, async (req, res) => {
 });
 
 // POST /api/kyc/documents (Customer uploads encrypted private KYC document; zero public URLs)
-app.post("/api/kyc/documents", requireAuth, async (req, res) => {
+app.post("/api/kyc/documents", requireCustomerPortalAccess, async (req, res) => {
   try {
     if (!pool) return res.status(503).json({ error: "Database connection required." });
     const documentType = String(req.body?.document_type || "").trim();
@@ -5375,7 +5389,7 @@ app.post("/api/kyc/documents", requireAuth, async (req, res) => {
 });
 
 // POST /api/kyc/submit (Customer submits completed KYC profile + required docs for Admin review)
-app.post("/api/kyc/submit", requireAuth, async (req, res) => {
+app.post("/api/kyc/submit", requireCustomerPortalAccess, async (req, res) => {
   try {
     if (!pool) return res.status(503).json({ error: "Database connection required." });
     const profileRes = await pool.query(

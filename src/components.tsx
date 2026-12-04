@@ -245,9 +245,13 @@ export function Header({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
                     initial="initial"
                     variants={dropdownVariants}
                   >
-                    <Link onClick={closeNavigation} to="/dashboard">Customer Portal</Link>
+                    {user?.role !== "admin" && (
+                      <Link onClick={closeNavigation} to="/dashboard">Customer Portal</Link>
+                    )}
                     <Link onClick={closeNavigation} to="/admin">Admin Dashboard</Link>
-                    <Link onClick={closeNavigation} to="/vendor">Vendor Portal</Link>
+                    {user?.role !== "admin" && (
+                      <Link onClick={closeNavigation} to="/vendor">Vendor Portal</Link>
+                    )}
                   </motion.div>
                 )}
               </AnimatePresence>
