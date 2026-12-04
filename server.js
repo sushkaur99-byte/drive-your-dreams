@@ -3662,7 +3662,9 @@ app.post("/api/vendor/vehicles", requireApprovedVendor, async (req, res) => {
     if (name.length < 2 || name.length > 100) {
       return res.status(400).json({ error: "Vehicle name is required (2–100 characters)." });
     }
-    const dailyPrice = Number(b.daily_price);
+    const hasDailyPrice =
+      b.daily_price !== undefined && b.daily_price !== null && String(b.daily_price).trim() !== "";
+    const dailyPrice = hasDailyPrice ? Number(b.daily_price) : 4500;
     if (!Number.isFinite(dailyPrice) || dailyPrice < 500 || dailyPrice > 250000) {
       return res.status(400).json({ error: "Daily rental price must be between ₹500 and ₹2,50,000." });
     }

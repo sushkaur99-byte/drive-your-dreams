@@ -1432,9 +1432,6 @@ function VendorVehicleModal({
   const [fuel, setFuel] = useState(existing?.fuel || "Diesel");
   const [transmission, setTransmission] = useState(existing?.transmission || "Automatic");
   const [seats, setSeats] = useState(String(existing?.seats || 5));
-  const [dailyPrice, setDailyPrice] = useState(String(existing?.daily_price || 4500));
-  const [kmPerDay, setKmPerDay] = useState(String(existing?.km_per_day || 220));
-  const [extraKmRate, setExtraKmRate] = useState(String(existing?.extra_km_rate || 20));
   const [engine, setEngine] = useState(existing?.engine || "");
   const [mileage, setMileage] = useState(existing?.mileage || "");
   const [imagePrimary, setImagePrimary] = useState(existing?.image_primary || "");
@@ -1547,9 +1544,7 @@ function VendorVehicleModal({
         fuel,
         transmission,
         seats: Number(seats),
-        daily_price: Number(dailyPrice),
-        km_per_day: Number(kmPerDay),
-        extra_km_rate: Number(extraKmRate),
+        ...(existing ? {} : { daily_price: 4500, km_per_day: 220, extra_km_rate: 20 }),
         engine: engine.trim() || "2.0L Engine",
         mileage: mileage.trim() || "15 km/l",
         image_primary: imagePrimary.trim() || undefined,
@@ -1855,65 +1850,10 @@ function VendorVehicleModal({
               </div>
             </section>
 
-            {/* SECTION C — RENTAL PRICING */}
-            <section className="vvm-section">
-              <div className="vvm-section-head">
-                <span className="vvm-section-badge">Section C</span>
-                <h3 className="vvm-section-title">Rental Pricing</h3>
-              </div>
-              <div className="vvm-grid vvm-grid--3">
-                <div className="vvm-field">
-                  <label className="vvm-label" htmlFor="vvm-daily-price">
-                    Daily Rental Price (₹) <span aria-hidden="true" className="vvm-required">*</span>
-                  </label>
-                  <input
-                    className="vvm-input"
-                    disabled={submitting}
-                    id="vvm-daily-price"
-                    min={500}
-                    onChange={(e) => setDailyPrice(e.target.value)}
-                    required
-                    type="number"
-                    value={dailyPrice}
-                  />
-                </div>
-
-                <div className="vvm-field">
-                  <label className="vvm-label" htmlFor="vvm-km-day">
-                    Included KM per Day
-                  </label>
-                  <input
-                    className="vvm-input"
-                    disabled={submitting}
-                    id="vvm-km-day"
-                    min={50}
-                    onChange={(e) => setKmPerDay(e.target.value)}
-                    type="number"
-                    value={kmPerDay}
-                  />
-                </div>
-
-                <div className="vvm-field">
-                  <label className="vvm-label" htmlFor="vvm-extra-km">
-                    Extra KM Rate (₹)
-                  </label>
-                  <input
-                    className="vvm-input"
-                    disabled={submitting}
-                    id="vvm-extra-km"
-                    min={0}
-                    onChange={(e) => setExtraKmRate(e.target.value)}
-                    type="number"
-                    value={extraKmRate}
-                  />
-                </div>
-              </div>
-            </section>
-
-            {/* SECTION D — DOCUMENTS & PHOTOGRAPHS */}
+            {/* SECTION C — DOCUMENTS & PHOTOGRAPHS */}
             <section className="vvm-section vvm-section--last">
               <div className="vvm-section-head">
-                <span className="vvm-section-badge">Section D</span>
+                <span className="vvm-section-badge">Section C</span>
                 <h3 className="vvm-section-title">Documents &amp; Photographs</h3>
               </div>
 
