@@ -25,8 +25,10 @@ import { useAuth } from "./auth";
 import { EditorialCarousel } from "./EditorialCarousel";
 import { HeroServicesWidget } from "./HeroServicesWidget";
 import {
+  calculateGstBreakdown,
   featuredVehicleSlugs,
   formatINR,
+  GST_RATE_PERCENT,
   services,
   vehicles,
   offers,
@@ -1101,10 +1103,24 @@ export function VehicleDetailsPage({ onOpenBooking: _onOpenBooking }: { onOpenBo
   const includedKmTotal = displayPricing?.includedKmTotal ?? rentalDays * vehicle.kmPerDay;
   const extraKmRate = displayPricing?.extraKmRate ?? vehicle.extraKm;
   const additionalCharges = displayPricing?.additionalCharges ?? [];
-  const taxRatePercent = displayPricing?.taxRatePercent ?? 0;
-  const taxLabel = displayPricing?.taxLabel ?? "GST";
-  const taxAmount = displayPricing?.taxAmount ?? 0;
-  const totalRentalPayable = displayPricing?.totalRentalPayable ?? baseRental;
+  const additionalChargesTotal =
+    displayPricing?.additionalChargesTotal ??
+    additionalCharges.reduce((sum, c) => sum + c.amount, 0);
+  const fallbackGst = calculateGstBreakdown(baseRental + additionalChargesTotal, GST_RATE_PERCENT);
+  const dailyGst = calculateGstBreakdown(vehicle.dailyPrice, GST_RATE_PERCENT);
+  const taxRatePercent =
+    displayPricing && displayPricing.taxRatePercent > 0
+      ? displayPricing.taxRatePercent
+      : fallbackGst.gstRatePercent;
+  const taxLabel = displayPricing?.taxLabel || "GST";
+  const taxAmount =
+    displayPricing && displayPricing.taxRatePercent > 0
+      ? displayPricing.taxAmount
+      : fallbackGst.gstAmount;
+  const totalRentalPayable =
+    displayPricing && displayPricing.taxRatePercent > 0
+      ? displayPricing.totalRentalPayable
+      : fallbackGst.totalWithGst;
   const depositAmount = displayPricing?.refundableSecurityDeposit.amount ?? vehicle.securityDeposit ?? null;
   const depositNote = displayPricing?.refundableSecurityDeposit.note ?? vehicle.deposit;
 
@@ -1342,9 +1358,14 @@ export function VehicleDetailsPage({ onOpenBooking: _onOpenBooking }: { onOpenBo
           <div className="booking-form-card">
             <div className="booking-card-top">
               <span className="badge-navy">RESERVE THIS VEHICLE</span>
-              <div className="booking-card-price">
-                <strong>{formatINR(vehicle.dailyPrice)}</strong>
-                <span> / 24 hours</span>
+              <div className="booking-card-price-stack">
+                <div className="booking-card-price">
+                  <strong>{formatINR(vehicle.dailyPrice)}</strong>
+                  <span> / 24 hours</span>
+                </div>
+                <span className="price-gst-subline price-gst-subline--light">
+                  + {GST_RATE_PERCENT}% GST ({formatINR(dailyGst.gstAmount)}) · {formatINR(dailyGst.totalWithGst)} incl. GST
+                </span>
               </div>
             </div>
 
@@ -1393,13 +1414,39 @@ export function VehicleDetailsPage({ onOpenBooking: _onOpenBooking }: { onOpenBo
                       </div>
                     )}
                     <div className="breakdown-row">
-                      <span>Total Rental Charges:</span>
+                      <span>Base Rental Charges:</span>
+                      <strong>
+                        {formatINR(
+                          bookingSuccess.pricing?.baseRental ??
+                            bookingSuccess.booking?.base_rental ??
+                            baseRental
+                        )}
+                      </strong>
+                    </div>
+                    <div className="breakdown-row">
+                      <span>
+                        {bookingSuccess.pricing?.taxLabel || "GST"} (
+                        {bookingSuccess.pricing?.taxRatePercent ??
+                          bookingSuccess.booking?.tax_rate_percent ??
+                          GST_RATE_PERCENT}
+                        %):
+                      </span>
+                      <strong>
+                        {formatINR(
+                          bookingSuccess.pricing?.taxAmount ??
+                            bookingSuccess.booking?.tax_amount ??
+                            taxAmount
+                        )}
+                      </strong>
+                    </div>
+                    <div className="breakdown-row">
+                      <span>Final Total Including GST:</span>
                       <strong>
                         {formatINR(
                           bookingSuccess.pricing?.totalRentalPayable ??
                             bookingSuccess.booking?.total_rental_payable ??
                             bookingSuccess.booking?.estimated_rental ??
-                            0
+                            totalRentalPayable
                         )}
                       </strong>
                     </div>
@@ -1628,7 +1675,7 @@ export function VehicleDetailsPage({ onOpenBooking: _onOpenBooking }: { onOpenBo
                     </div>
                     <div className="breakdown-row">
                       <span>
-                        Daily Rental ({rentalDays} × {formatINR(vehicle.dailyPrice)}):
+                        Base Rental Charges ({rentalDays} × {formatINR(vehicle.dailyPrice)}):
                       </span>
                       <strong>{formatINR(baseRental)}</strong>
                     </div>
@@ -1648,21 +1695,14 @@ export function VehicleDetailsPage({ onOpenBooking: _onOpenBooking }: { onOpenBo
                         <strong>{formatINR(charge.amount)}</strong>
                       </div>
                     ))}
-                    {taxRatePercent > 0 ? (
-                      <div className="breakdown-row">
-                        <span>
-                          {taxLabel} ({taxRatePercent}%):
-                        </span>
-                        <strong>{formatINR(taxAmount)}</strong>
-                      </div>
-                    ) : (
-                      <div className="breakdown-row">
-                        <span>Applicable Taxes ({taxLabel}):</span>
-                        <span>Included / ₹0</span>
-                      </div>
-                    )}
+                    <div className="breakdown-row">
+                      <span>
+                        {taxLabel} ({taxRatePercent}%):
+                      </span>
+                      <strong>{formatINR(taxAmount)}</strong>
+                    </div>
                     <div className="breakdown-total">
-                      <span>Total Rental Charges:</span>
+                      <span>Final Total Including GST:</span>
                       <motion.strong
                         animate={{ opacity: 1, y: 0 }}
                         initial={{ opacity: 0.45, y: -3 }}

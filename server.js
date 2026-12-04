@@ -778,7 +778,7 @@ function buildWhatsAppUrl({ booking, pricing }) {
     `Duration: ${pricing.rentalDays} day(s) (${pricing.totalHours} hrs)`,
     `Included Kilometres: ${pricing.includedKmTotal} km (${pricing.includedKmPerDay} km/day)`,
     `Extra KM Rate: ${formatInr(pricing.extraKmRate)}/km`,
-    `Base Rental: ${formatInr(pricing.baseRental)}`,
+    `Base Rental Charges: ${formatInr(pricing.baseRental)}`,
   ];
 
   if (pricing.additionalChargesTotal > 0) {
@@ -789,8 +789,8 @@ function buildWhatsAppUrl({ booking, pricing }) {
   }
 
   lines.push(
-    `Total Rental Charges: ${formatInr(pricing.totalRentalPayable)}`,
-    `Refundable Security Deposit: ${depositLine}`,
+    `Final Total Including GST: ${formatInr(pricing.totalRentalPayable)}`,
+    `Refundable Security Deposit (Separate): ${depositLine}`,
     ``,
     `Please confirm handover details.`,
     `Thank you.`

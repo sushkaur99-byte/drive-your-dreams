@@ -537,6 +537,21 @@ export const featuredVehicleSlugs = [
   "mahindra-xuv700",
 ] as const;
 
+export const GST_RATE_PERCENT = 18;
+
+export function calculateGstBreakdown(baseAmount: number, ratePercent: number = GST_RATE_PERCENT) {
+  const safeBase = Math.round((Number(baseAmount) || 0) * 100) / 100;
+  const safeRate = Number.isFinite(ratePercent) && ratePercent > 0 ? ratePercent : GST_RATE_PERCENT;
+  const gstAmount = Math.round((safeBase * safeRate) / 100);
+  const totalWithGst = Math.round((safeBase + gstAmount) * 100) / 100;
+  return {
+    baseAmount: safeBase,
+    gstRatePercent: safeRate,
+    gstAmount,
+    totalWithGst,
+  };
+}
+
 export function formatINR(amount: number): string {
   return `₹${new Intl.NumberFormat("en-IN", { maximumFractionDigits: 0 }).format(amount)}`;
 }

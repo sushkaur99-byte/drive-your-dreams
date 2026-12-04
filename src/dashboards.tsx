@@ -227,6 +227,9 @@ type CustomerBooking = {
   rental_days?: number;
   included_km?: number;
   extra_km_rate?: number | string;
+  base_rental?: number | string | null;
+  tax_rate_percent?: number | string | null;
+  tax_amount?: number | string | null;
   total_rental_payable?: number | string | null;
   estimated_rental?: number | string | null;
   security_deposit_amount?: number | string | null;
@@ -1214,6 +1217,13 @@ export function CustomerDashboard({
                           <td>{String(b.pickup_date).slice(0, 10)} {b.pickup_time}</td>
                           <td>
                             <strong>{formatCustomerInr(payable)}</strong>
+                            {Number(b.tax_amount ?? 0) > 0 && (
+                              <div>
+                                <small className="text-muted">
+                                  Incl. {Number(b.tax_rate_percent ?? 18)}% GST ({formatCustomerInr(Number(b.tax_amount))})
+                                </small>
+                              </div>
+                            )}
                           </td>
                           <td>
                             <div>
@@ -1371,6 +1381,9 @@ export function CustomerDashboard({
                           <strong>{b.vehicle_name} · {b.booking_reference}</strong>
                           <span className="text-muted">
                             {String(b.pickup_date).slice(0, 10)} · Payment: {formatPaymentStatusLabel(b.payment_status)} · Paid: {formatCustomerInr(netPaid)} · Balance: {b.status === "cancelled" ? "—" : formatCustomerInr(balanceDue)}
+                            {Number(b.tax_amount ?? 0) > 0
+                              ? ` · Incl. ${Number(b.tax_rate_percent ?? 18)}% GST (${formatCustomerInr(Number(b.tax_amount))})`
+                              : ""}
                           </span>
                         </div>
                         <div style={{ display: "flex", alignItems: "center", gap: "0.75rem" }}>

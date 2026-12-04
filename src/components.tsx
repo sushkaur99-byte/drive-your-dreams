@@ -3,7 +3,9 @@ import { Link, NavLink, useLocation, useNavigate } from "react-router-dom";
 import type { ReactNode } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
+  calculateGstBreakdown,
   formatINR,
+  GST_RATE_PERCENT,
   type Vehicle,
   type VehicleFuel,
   type VehicleTransmission,
@@ -597,10 +599,15 @@ export const VehicleCard = forwardRef<
             </span>
             <h3>{vehicle.name}</h3>
           </div>
-          <p className="vehicle-price">
-            <strong>{formatINR(vehicle.dailyPrice)}</strong>
-            <span> / 24 hrs</span>
-          </p>
+          <div className="vehicle-price-stack">
+            <p className="vehicle-price">
+              <strong>{formatINR(vehicle.dailyPrice)}</strong>
+              <span> / 24 hrs</span>
+            </p>
+            <span className="price-gst-subline">
+              + {GST_RATE_PERCENT}% GST · {formatINR(calculateGstBreakdown(vehicle.dailyPrice).totalWithGst)} incl. GST
+            </span>
+          </div>
         </div>
 
         <div className="vehicle-meta-grid">

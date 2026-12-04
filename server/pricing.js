@@ -1,6 +1,7 @@
 import crypto from "crypto";
 
 export const ACTIVE_BOOKING_STATUSES = ["enquiry", "pending", "confirmed", "active"];
+export const STANDARD_GST_RATE_PERCENT = 18;
 
 export function getDefaultPricingConfig() {
   const num = (key, fallback) => {
@@ -14,7 +15,7 @@ export function getDefaultPricingConfig() {
     id: "default",
     currency: process.env.DYD_CURRENCY || "INR",
     tax_label: process.env.DYD_TAX_LABEL || "GST",
-    tax_rate_percent: num("DYD_TAX_RATE_PERCENT", 0),
+    tax_rate_percent: num("DYD_TAX_RATE_PERCENT", STANDARD_GST_RATE_PERCENT),
     airport_pickup_fee: num("DYD_AIRPORT_PICKUP_FEE", 0),
     outstation_drop_fee: num("DYD_OUTSTATION_DROP_FEE", 0),
     grace_period_hours: num("DYD_GRACE_PERIOD_HOURS", 2),
@@ -225,9 +226,11 @@ export function calculateBookingPricing({
     Math.round(additionalChargesItems.reduce((sum, item) => sum + item.amount, 0) * 100) / 100;
 
   const subtotalBeforeTax = Math.round((baseRental + additionalChargesTotal) * 100) / 100;
-  const taxRatePercent = Number(config.tax_rate_percent) || 0;
+  const rawTaxRate = Number(config.tax_rate_percent);
+  const taxRatePercent =
+    Number.isFinite(rawTaxRate) && rawTaxRate > 0 ? rawTaxRate : STANDARD_GST_RATE_PERCENT;
   const taxLabel = config.tax_label || "GST";
-  const taxAmount = Math.round(((subtotalBeforeTax * taxRatePercent) / 100) * 100) / 100;
+  const taxAmount = Math.round((subtotalBeforeTax * taxRatePercent) / 100);
   const totalRentalPayable = Math.round((subtotalBeforeTax + taxAmount) * 100) / 100;
 
   // Refundable security deposit — explicitly separated from rental charges

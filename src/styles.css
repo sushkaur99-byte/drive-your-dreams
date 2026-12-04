@@ -13830,3 +13830,47 @@ body,
     opacity: 0.82;
   }
 }
+
+/* Shared 18% GST price subline across Homepage, Fleet & Vehicle Detail */
+.editorial-price-stack,
+.vehicle-price-stack,
+.booking-card-price-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.14rem;
+  flex-shrink: 0;
+  text-align: right;
+}
+
+.price-gst-subline {
+  font-size: 0.68rem;
+  font-weight: 500;
+  line-height: 1.2;
+  color: #D0B99B;
+  opacity: 0.88;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.price-gst-subline--light {
+  color: #78634D;
+  opacity: 1;
+  font-size: 0.72rem;
+}
+
+@media (max-width: 767px) {
+  .booking-card-price-stack {
+    align-items: flex-start;
+    text-align: left;
+  }
+
+  .price-gst-subline {
+    font-size: 0.62rem;
+  }
+
+  .price-gst-subline--light {
+    font-size: 0.68rem;
+    white-space: normal;
+  }
+}
