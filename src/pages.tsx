@@ -1029,6 +1029,12 @@ export function VehicleDetailsPage({ onOpenBooking: _onOpenBooking }: { onOpenBo
   // Fetch authoritative server-side pricing quote & real-time availability
   useEffect(() => {
     if (!slug || !pickupDate || !returnDate) return;
+    if (parseTimeToMinutes(pickupTime) === null || parseTimeToMinutes(returnTime) === null) {
+      setQuote(null);
+      setQuoteLoading(false);
+      setQuoteError("Please enter your manual pickup and return time to check availability.");
+      return;
+    }
 
     const controller = new AbortController();
     setQuoteLoading(true);
@@ -1160,17 +1166,15 @@ export function VehicleDetailsPage({ onOpenBooking: _onOpenBooking }: { onOpenBo
       setSubmitError("Return date must be on or after the pickup date.");
       return;
     }
-    if (returnDate === pickupDate) {
-      const pMins = parseTimeToMinutes(pickupTime);
-      const rMins = parseTimeToMinutes(returnTime);
-      if (pMins === null || rMins === null) {
-        setSubmitError("Please select valid pickup and return times.");
-        return;
-      }
-      if (rMins <= pMins) {
-        setSubmitError("Return time must be later than pickup time for same-day rentals.");
-        return;
-      }
+    const pMins = parseTimeToMinutes(pickupTime);
+    const rMins = parseTimeToMinutes(returnTime);
+    if (pMins === null || rMins === null) {
+      setSubmitError("Please select valid pickup and return times.");
+      return;
+    }
+    if (returnDate === pickupDate && rMins <= pMins) {
+      setSubmitError("Return time must be later than pickup time for same-day rentals.");
+      return;
     }
 
     submittingRef.current = true;

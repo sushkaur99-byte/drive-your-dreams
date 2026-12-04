@@ -1069,6 +1069,8 @@ export function format12HourTo24Hour(display: string): string {
   return `${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}`;
 }
 
+export const MANUAL_TIME_OPTION = "__manual__";
+
 export function TimeSlotPicker({
   value,
   onChange,
@@ -1082,24 +1084,32 @@ export function TimeSlotPicker({
   selectClassName?: string;
   inputClassName?: string;
 }) {
-  const initialIsPreset = isPresetTimeSlot(value);
-  const [preset, setPreset] = useState<string>(() => (initialIsPreset ? value : "10:00 AM"));
+  const initialIsManual = Boolean(value) && !isPresetTimeSlot(value);
+  const [isManualMode, setIsManualMode] = useState<boolean>(initialIsManual);
   const [manual24, setManual24] = useState<string>(() =>
-    value && !initialIsPreset ? format12HourTo24Hour(value) : ""
+    initialIsManual ? format12HourTo24Hour(value) : ""
   );
 
   useEffect(() => {
     if (!value) return;
     if (isPresetTimeSlot(value)) {
-      setPreset(value);
-      setManual24((curr) => {
-        if (!curr) return "";
-        return format24HourTo12Hour(curr) === value ? curr : "";
+      setIsManualMode((prevManual) => {
+        if (prevManual && manual24 && format24HourTo12Hour(manual24) === value) {
+          return true;
+        }
+        return false;
       });
     } else {
+      setIsManualMode(true);
       setManual24(format12HourTo24Hour(value));
     }
   }, [value]);
+
+  const selectValue = isManualMode
+    ? MANUAL_TIME_OPTION
+    : isPresetTimeSlot(value)
+      ? value
+      : TIME_SLOT_OPTIONS[1];
 
   return (
     <div className="custom-time-picker">
@@ -1107,21 +1117,27 @@ export function TimeSlotPicker({
         aria-label={ariaLabel}
         className={selectClassName}
         onChange={(e) => {
-          const nextPreset = e.target.value;
-          setPreset(nextPreset);
+          const next = e.target.value;
+          if (next === MANUAL_TIME_OPTION) {
+            setIsManualMode(true);
+            setManual24("");
+            onChange("");
+            return;
+          }
+          setIsManualMode(false);
           setManual24("");
-          onChange(nextPreset);
+          onChange(next);
         }}
-        value={preset}
+        value={selectValue}
       >
         {TIME_SLOT_OPTIONS.map((slot) => (
           <option key={slot} value={slot}>
             {slot}
           </option>
         ))}
+        <option value={MANUAL_TIME_OPTION}>Manual Time</option>
       </select>
-      <div className="manual-time-wrap">
-        <span className="manual-time-hint">Or manual time</span>
+      {isManualMode && (
         <input
           aria-label={`${ariaLabel} manual time`}
           className={inputClassName ? `${inputClassName} custom-time-input` : "custom-time-input"}
@@ -1129,7 +1145,7 @@ export function TimeSlotPicker({
             const raw = e.target.value;
             setManual24(raw);
             if (!raw) {
-              onChange(preset);
+              onChange("");
               return;
             }
             const formatted = format24HourTo12Hour(raw);
@@ -1137,10 +1153,11 @@ export function TimeSlotPicker({
               onChange(formatted);
             }
           }}
+          required
           type="time"
           value={manual24}
         />
-      </div>
+      )}
     </div>
   );
 }
@@ -1197,13 +1214,13 @@ export function BookingSearchPanel({ onOpenBooking }: { onOpenBooking?: () => vo
       setSearchError("Return date must be on or after the pickup date.");
       return;
     }
+    const pMins = parseTimeToMinutes(pickupTime);
+    const rMins = parseTimeToMinutes(returnTime);
+    if (pMins === null || rMins === null) {
+      setSearchError("Please select valid pickup and return times.");
+      return;
+    }
     if (returnDate === pickupDate) {
-      const pMins = parseTimeToMinutes(pickupTime);
-      const rMins = parseTimeToMinutes(returnTime);
-      if (pMins === null || rMins === null) {
-        setSearchError("Please select valid pickup and return times.");
-        return;
-      }
       if (rMins <= pMins) {
         setSearchError("Return time must be later than pickup time for same-day rentals.");
         return;
