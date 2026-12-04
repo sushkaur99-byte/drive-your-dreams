@@ -13725,3 +13725,108 @@ body,
     font-size: 1rem;
   }
 }
+
+/* ============================================================================
+   SHARED RENTAL PRICE & DURATION DISPLAY REFINEMENT
+   Consistent hierarchy, baseline alignment & no-wrap across Homepage, Fleet & Detail
+   ============================================================================ */
+
+.editorial-price,
+.vehicle-price,
+.booking-card-price {
+  display: inline-flex;
+  align-items: baseline;
+  justify-content: flex-end;
+  gap: 0.22rem;
+  white-space: nowrap;
+  flex-shrink: 0;
+  line-height: 1.15;
+  font-variant-numeric: tabular-nums;
+}
+
+.vehicle-card-title > div,
+.editorial-caption-header > div {
+  min-width: 0;
+}
+
+.booking-card-top {
+  gap: 0.65rem 0.85rem;
+  flex-wrap: wrap;
+}
+
+.booking-card-top .badge-navy {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.booking-card-price strong {
+  font-size: 1.38rem;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  line-height: 1.15;
+}
+
+.booking-card-price span {
+  font-size: 0.76rem;
+  font-weight: 500;
+  color: #78634D;
+  letter-spacing: 0.01em;
+}
+
+.vehicle-card .vehicle-price strong,
+.vehicle-card .vehicle-card-title > p strong {
+  font-size: 1.12rem;
+  letter-spacing: -0.01em;
+}
+
+.vehicle-card .vehicle-price span {
+  font-size: 0.72rem;
+  font-weight: 500;
+  opacity: 0.82;
+}
+
+.editorial-slide-card .editorial-price strong {
+  font-size: 1.06rem;
+  letter-spacing: -0.01em;
+}
+
+.editorial-slide-card .editorial-price span {
+  font-size: 0.7rem;
+  font-weight: 500;
+  opacity: 0.82;
+}
+
+@media (max-width: 767px) {
+  .booking-card-top {
+    gap: 0.5rem 0.75rem;
+    padding-bottom: 1rem;
+    margin-bottom: 1rem;
+  }
+
+  .booking-card-price strong {
+    font-size: 1.18rem;
+  }
+
+  .booking-card-price span {
+    font-size: 0.7rem;
+  }
+
+  .vehicle-card .vehicle-price strong,
+  .vehicle-card .vehicle-card-title > p strong {
+    font-size: 0.875rem;
+  }
+
+  .vehicle-card .vehicle-price span {
+    font-size: 0.64rem;
+    opacity: 0.82;
+  }
+
+  .editorial-slide-card .editorial-price strong {
+    font-size: clamp(0.86rem, 3.4vw, 0.96rem);
+  }
+
+  .editorial-slide-card .editorial-price span {
+    font-size: 0.64rem;
+    opacity: 0.82;
+  }
+}
