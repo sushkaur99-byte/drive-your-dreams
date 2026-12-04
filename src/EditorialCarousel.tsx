@@ -18,7 +18,7 @@ import {
   useReducedMotion,
 } from "motion/react";
 import { ArrowIcon } from "./components";
-import { formatINR, type Vehicle } from "./data";
+import { calculateGstBreakdown, formatINR, GST_RATE_PERCENT, type Vehicle } from "./data";
 import { LUXURY_EASE } from "./motion";
 
 interface EditorialCarouselProps {
@@ -508,10 +508,15 @@ export function EditorialCarousel({ vehicles }: EditorialCarouselProps) {
                         <span className="editorial-year">{vehicle.variant} · {vehicle.year}</span>
                         <h3 className="editorial-name">{vehicle.name}</h3>
                       </div>
-                      <p className="editorial-price">
-                        <strong>{formatINR(vehicle.dailyPrice)}</strong>
-                        <span> / day</span>
-                      </p>
+                      <div className="editorial-price-stack">
+                        <p className="editorial-price">
+                          <strong>{formatINR(vehicle.dailyPrice)}</strong>
+                          <span> / day</span>
+                        </p>
+                        <span className="price-gst-subline">
+                          + {GST_RATE_PERCENT}% GST · {formatINR(calculateGstBreakdown(vehicle.dailyPrice).totalWithGst)} incl. GST
+                        </span>
+                      </div>
                     </div>
 
                     <div className="editorial-specs">

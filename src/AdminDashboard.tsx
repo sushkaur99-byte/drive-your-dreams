@@ -799,6 +799,7 @@ export function AdminDashboard({ onOpenLogin }: { onOpenLogin?: () => void }) {
             {activeTab === "fleet" && `Fleet Inventory Management (${vehicles.length} Vehicles)`}
             {activeTab === "vendors" && "Vendor Applications & Vehicle Approvals"}
             {activeTab === "customers" && `Registered Customers (${customers.length})`}
+            {activeTab === "kyc" && "Customer KYC Verification"}
             {activeTab === "payments" && "Revenue & Payment Summary"}
             {activeTab === "testimonials" && `Guest Testimonials (${testimonials.length})`}
             {activeTab === "settings" && "Business Pricing & Booking Settings"}

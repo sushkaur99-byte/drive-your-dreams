@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type TouchEvent } from "react";
-import { Link } from "react-router-dom";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { LUXURY_EASE } from "./motion";
 
@@ -7,7 +6,6 @@ type ServiceShowcaseCard = {
   id: string;
   title: string;
   description: string;
-  to: string;
   image: string;
   alt: string;
 };
@@ -17,7 +15,6 @@ const SERVICE_SHOWCASE_CARDS: ServiceShowcaseCard[] = [
     id: "self-drive",
     title: "Self-Drive Car Rentals in Lucknow",
     description: "Choose from a wide range of premium cars and drive your own way.",
-    to: "/services#service-01",
     image: "/images/services/card-01.jpg",
     alt: "Illustration of self-drive car rental in Lucknow",
   },
@@ -25,7 +22,6 @@ const SERVICE_SHOWCASE_CARDS: ServiceShowcaseCard[] = [
     id: "chauffeur",
     title: "Chauffeur-Driven Car Service",
     description: "Sit back, relax and enjoy a smooth, hassle-free journey with our professional chauffeurs.",
-    to: "/services#service-02",
     image: "/images/services/card-02.jpg",
     alt: "Illustration of chauffeur-driven luxury car service",
   },
@@ -33,7 +29,6 @@ const SERVICE_SHOWCASE_CARDS: ServiceShowcaseCard[] = [
     id: "wedding",
     title: "Wedding Car Rentals",
     description: "Make your special day even more memorable with our premium wedding cars.",
-    to: "/services#service-03",
     image: "/images/services/card-03.jpg",
     alt: "Illustration of decorated wedding car rental in Lucknow",
   },
@@ -41,7 +36,6 @@ const SERVICE_SHOWCASE_CARDS: ServiceShowcaseCard[] = [
     id: "airport",
     title: "Airport Transfers",
     description: "On-time pickups and drops to Lucknow Airport (LKO) with complete comfort.",
-    to: "/services#service-04",
     image: "/images/services/card-04.jpg",
     alt: "Illustration of Lucknow Airport LKO car transfer",
   },
@@ -49,7 +43,6 @@ const SERVICE_SHOWCASE_CARDS: ServiceShowcaseCard[] = [
     id: "outstation",
     title: "Outstation Trips",
     description: "Explore popular destinations with our well-maintained and comfortable cars.",
-    to: "/services#service-06",
     image: "/images/services/card-05.jpg",
     alt: "Illustration of outstation highway road trip car",
   },
@@ -57,13 +50,12 @@ const SERVICE_SHOWCASE_CARDS: ServiceShowcaseCard[] = [
     id: "corporate",
     title: "Corporate Car Rentals",
     description: "Reliable and professional mobility solutions for your business travel needs.",
-    to: "/services#service-05",
     image: "/images/services/card-06.jpg",
     alt: "Illustration of corporate executive car rental",
   },
 ];
 
-const AUTO_ADVANCE_MS = 3800;
+const AUTO_ADVANCE_MS = 2200;
 
 export function HeroServicesWidget() {
   const shouldReduceMotion = useReducedMotion();
@@ -101,7 +93,7 @@ export function HeroServicesWidget() {
     setActiveIndex((prev) => (prev - 1 + SERVICE_SHOWCASE_CARDS.length) % SERVICE_SHOWCASE_CARDS.length);
   }, []);
 
-  // Auto-advance every 3.8s (pauses on hover, focus, hidden tab, or reduced motion)
+  // Auto-advance every 2.2s (pauses on hover, focus, hidden tab, or reduced motion)
   useEffect(() => {
     if (shouldReduceMotion || isPaused || isTabHidden) return;
     const timer = window.setInterval(() => {
@@ -170,7 +162,7 @@ export function HeroServicesWidget() {
             exit={
               shouldReduceMotion
                 ? { opacity: 0, transition: { duration: 0.15 } }
-                : { opacity: 0, x: direction > 0 ? -24 : 24, transition: { duration: 0.3, ease: LUXURY_EASE } }
+                : { opacity: 0, x: direction > 0 ? -24 : 24, transition: { duration: 0.22, ease: LUXURY_EASE } }
             }
             initial={
               shouldReduceMotion
@@ -178,9 +170,9 @@ export function HeroServicesWidget() {
                 : { opacity: 0, x: direction > 0 ? 24 : -24 }
             }
             key={currentCard.id}
-            transition={{ duration: shouldReduceMotion ? 0.15 : 0.6, ease: LUXURY_EASE }}
+            transition={{ duration: shouldReduceMotion ? 0.15 : 0.42, ease: LUXURY_EASE }}
           >
-            <Link className="hero-services-card-link" to={currentCard.to}>
+            <div className="hero-services-card-link">
               <div className="hero-services-card-copy">
                 <h3>{currentCard.title}</h3>
                 <p>{currentCard.description}</p>
@@ -196,7 +188,7 @@ export function HeroServicesWidget() {
                   src={currentCard.image}
                 />
               </div>
-            </Link>
+            </div>
           </motion.div>
         </AnimatePresence>
       </div>

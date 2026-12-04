@@ -1,9 +1,11 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { forwardRef, useEffect, useRef, useState, type FormEvent } from "react";
 import { Link, NavLink, useLocation, useNavigate } from "react-router-dom";
 import type { ReactNode } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
+  calculateGstBreakdown,
   formatINR,
+  GST_RATE_PERCENT,
   type Vehicle,
   type VehicleFuel,
   type VehicleTransmission,
@@ -245,9 +247,13 @@ export function Header({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
                     initial="initial"
                     variants={dropdownVariants}
                   >
-                    <Link onClick={closeNavigation} to="/dashboard">Customer Portal</Link>
+                    {user?.role !== "admin" && (
+                      <Link onClick={closeNavigation} to="/dashboard">Customer Portal</Link>
+                    )}
                     <Link onClick={closeNavigation} to="/admin">Admin Dashboard</Link>
-                    <Link onClick={closeNavigation} to="/vendor">Vendor Portal</Link>
+                    {user?.role !== "admin" && (
+                      <Link onClick={closeNavigation} to="/vendor">Vendor Portal</Link>
+                    )}
                   </motion.div>
                 )}
               </AnimatePresence>
@@ -526,20 +532,20 @@ export function SectionHeading({
   );
 }
 
-export function VehicleCard({
-  vehicle,
-  compact = false,
-  querySuffix = "",
-}: {
-  vehicle: Vehicle;
-  compact?: boolean;
-  querySuffix?: string;
-}) {
+export const VehicleCard = forwardRef<
+  HTMLElement,
+  {
+    vehicle: Vehicle;
+    compact?: boolean;
+    querySuffix?: string;
+  }
+>(function VehicleCard({ vehicle, compact = false, querySuffix = "" }, ref) {
   const primaryPhoto = vehicle.photos?.find((photo) => photo.view === "primary");
   const [isFavorite, setIsFavorite] = useState(false);
 
   return (
     <motion.article
+      ref={ref}
       animate="visible"
       className={`vehicle-card${compact ? " vehicle-card--compact" : ""}`}
       exit={{ opacity: 0, scale: 0.96, transition: { duration: 0.2 } }}
@@ -593,10 +599,15 @@ export function VehicleCard({
             </span>
             <h3>{vehicle.name}</h3>
           </div>
-          <p className="vehicle-price">
-            <strong>{formatINR(vehicle.dailyPrice)}</strong>
-            <span> / 24 hrs</span>
-          </p>
+          <div className="vehicle-price-stack">
+            <p className="vehicle-price">
+              <strong>{formatINR(vehicle.dailyPrice)}</strong>
+              <span> / 24 hrs</span>
+            </p>
+            <span className="price-gst-subline">
+              + {GST_RATE_PERCENT}% GST · {formatINR(calculateGstBreakdown(vehicle.dailyPrice).totalWithGst)} incl. GST
+            </span>
+          </div>
         </div>
 
         <div className="vehicle-meta-grid">
@@ -634,7 +645,7 @@ export function VehicleCard({
       </div>
     </motion.article>
   );
-}
+});
 
 export function TextLink({ to, children }: { to: string; children: string }) {
   return (
@@ -1018,6 +1029,146 @@ export const TIME_SLOT_OPTIONS = [
   "08:00 PM",
 ] as const;
 
+export function isPresetTimeSlot(value: string): boolean {
+  return (TIME_SLOT_OPTIONS as readonly string[]).includes(value);
+}
+
+export function parseTimeToMinutes(slot: string): number | null {
+  const trimmed = String(slot || "").trim().toUpperCase();
+  const match12 = trimmed.match(/^(\d{1,2}):(\d{2})(?::\d{2})?\s*(AM|PM)$/);
+  if (match12) {
+    let hours = Number(match12[1]);
+    const minutes = Number(match12[2]);
+    if (hours < 1 || hours > 12 || minutes < 0 || minutes > 59) return null;
+    if (match12[3] === "AM") {
+      hours = hours === 12 ? 0 : hours;
+    } else {
+      hours = hours === 12 ? 12 : hours + 12;
+    }
+    return hours * 60 + minutes;
+  }
+  const match24 = trimmed.match(/^(\d{1,2}):(\d{2})(?::\d{2})?$/);
+  if (match24) {
+    const hours = Number(match24[1]);
+    const minutes = Number(match24[2]);
+    if (hours < 0 || hours > 23 || minutes < 0 || minutes > 59) return null;
+    return hours * 60 + minutes;
+  }
+  return null;
+}
+
+export function format24HourTo12Hour(hhmm: string): string {
+  const match = String(hhmm || "").trim().match(/^(\d{1,2}):(\d{2})/);
+  if (!match) return "";
+  const hours = Number(match[1]);
+  const minutes = Number(match[2]);
+  if (hours < 0 || hours > 23 || minutes < 0 || minutes > 59) return "";
+  const period = hours >= 12 ? "PM" : "AM";
+  const displayHour = hours % 12 === 0 ? 12 : hours % 12;
+  return `${String(displayHour).padStart(2, "0")}:${String(minutes).padStart(2, "0")} ${period}`;
+}
+
+export function format12HourTo24Hour(display: string): string {
+  const mins = parseTimeToMinutes(display);
+  if (mins === null) return "10:00";
+  const hours = Math.floor(mins / 60);
+  const minutes = mins % 60;
+  return `${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}`;
+}
+
+export const MANUAL_TIME_OPTION = "__manual__";
+
+export function TimeSlotPicker({
+  value,
+  onChange,
+  ariaLabel,
+  selectClassName,
+  inputClassName,
+}: {
+  value: string;
+  onChange: (nextTime: string) => void;
+  ariaLabel: string;
+  selectClassName?: string;
+  inputClassName?: string;
+}) {
+  const initialIsManual = Boolean(value) && !isPresetTimeSlot(value);
+  const [isManualMode, setIsManualMode] = useState<boolean>(initialIsManual);
+  const [manual24, setManual24] = useState<string>(() =>
+    initialIsManual ? format12HourTo24Hour(value) : ""
+  );
+
+  useEffect(() => {
+    if (!value) return;
+    if (isPresetTimeSlot(value)) {
+      setIsManualMode((prevManual) => {
+        if (prevManual && manual24 && format24HourTo12Hour(manual24) === value) {
+          return true;
+        }
+        return false;
+      });
+    } else {
+      setIsManualMode(true);
+      setManual24(format12HourTo24Hour(value));
+    }
+  }, [value]);
+
+  const selectValue = isManualMode
+    ? MANUAL_TIME_OPTION
+    : isPresetTimeSlot(value)
+      ? value
+      : TIME_SLOT_OPTIONS[1];
+
+  return (
+    <div className="custom-time-picker">
+      <select
+        aria-label={ariaLabel}
+        className={selectClassName}
+        onChange={(e) => {
+          const next = e.target.value;
+          if (next === MANUAL_TIME_OPTION) {
+            setIsManualMode(true);
+            setManual24("");
+            onChange("");
+            return;
+          }
+          setIsManualMode(false);
+          setManual24("");
+          onChange(next);
+        }}
+        value={selectValue}
+      >
+        {TIME_SLOT_OPTIONS.map((slot) => (
+          <option key={slot} value={slot}>
+            {slot}
+          </option>
+        ))}
+        <option value={MANUAL_TIME_OPTION}>Manual Time</option>
+      </select>
+      {isManualMode && (
+        <input
+          aria-label={`${ariaLabel} manual time`}
+          className={inputClassName ? `${inputClassName} custom-time-input` : "custom-time-input"}
+          onChange={(e) => {
+            const raw = e.target.value;
+            setManual24(raw);
+            if (!raw) {
+              onChange("");
+              return;
+            }
+            const formatted = format24HourTo12Hour(raw);
+            if (formatted) {
+              onChange(formatted);
+            }
+          }}
+          required
+          type="time"
+          value={manual24}
+        />
+      )}
+    </div>
+  );
+}
+
 export function formatLocalIsoDate(offsetDays = 0): string {
   const d = new Date();
   d.setDate(d.getDate() + offsetDays);
@@ -1054,19 +1205,6 @@ export function BookingSearchPanel({ onOpenBooking }: { onOpenBooking?: () => vo
     }
   }
 
-  function parseSlotToMinutes(slot: string): number | null {
-    const match = slot.trim().toUpperCase().match(/^(\d{1,2}):(\d{2})\s*(AM|PM)$/);
-    if (!match) return null;
-    let hours = Number(match[1]);
-    const minutes = Number(match[2]);
-    if (match[3] === "AM") {
-      hours = hours === 12 ? 0 : hours;
-    } else {
-      hours = hours === 12 ? 12 : hours + 12;
-    }
-    return hours * 60 + minutes;
-  }
-
   function handleSearch(e: FormEvent) {
     e.preventDefault();
     setSearchError(null);
@@ -1083,18 +1221,20 @@ export function BookingSearchPanel({ onOpenBooking }: { onOpenBooking?: () => vo
       setSearchError("Return date must be on or after the pickup date.");
       return;
     }
+    const pMins = parseTimeToMinutes(pickupTime);
+    const rMins = parseTimeToMinutes(returnTime);
+    if (pMins === null || rMins === null) {
+      setSearchError("Please select valid pickup and return times.");
+      return;
+    }
     if (returnDate === pickupDate) {
-      const pMins = parseSlotToMinutes(pickupTime);
-      const rMins = parseSlotToMinutes(returnTime);
-      if (pMins !== null && rMins !== null) {
-        if (rMins <= pMins) {
-          setSearchError("Return time must be later than pickup time for same-day rentals.");
-          return;
-        }
-        if (rMins - pMins < 240) {
-          setSearchError("Minimum rental duration is 4 hours.");
-          return;
-        }
+      if (rMins <= pMins) {
+        setSearchError("Return time must be later than pickup time for same-day rentals.");
+        return;
+      }
+      if (rMins - pMins < 240) {
+        setSearchError("Minimum rental duration is 4 hours.");
+        return;
       }
     }
 
@@ -1211,25 +1351,21 @@ export function BookingSearchPanel({ onOpenBooking }: { onOpenBooking?: () => vo
                 required
               />
             </label>
-            <label className="field-group">
+            <div className="field-group">
               <span className="field-label">
                 <Clock size={15} className="field-icon" /> Time
               </span>
-              <select
-                value={pickupTime}
-                onChange={(e) => {
-                  setPickupTime(e.target.value);
+              <TimeSlotPicker
+                ariaLabel="Pickup Time"
+                inputClassName="field-input"
+                onChange={(next) => {
+                  setPickupTime(next);
                   setSearchError(null);
                 }}
-                className="field-input"
-              >
-                {TIME_SLOT_OPTIONS.map((slot) => (
-                  <option key={slot} value={slot}>
-                    {slot}
-                  </option>
-                ))}
-              </select>
-            </label>
+                selectClassName="field-input"
+                value={pickupTime}
+              />
+            </div>
           </motion.div>
 
           <motion.div className="field-row-split" variants={fadeUpVariant(12, 0.42)}>
@@ -1249,25 +1385,21 @@ export function BookingSearchPanel({ onOpenBooking }: { onOpenBooking?: () => vo
                 required
               />
             </label>
-            <label className="field-group">
+            <div className="field-group">
               <span className="field-label">
                 <Clock size={15} className="field-icon" /> Time
               </span>
-              <select
-                value={returnTime}
-                onChange={(e) => {
-                  setReturnTime(e.target.value);
+              <TimeSlotPicker
+                ariaLabel="Return Time"
+                inputClassName="field-input"
+                onChange={(next) => {
+                  setReturnTime(next);
                   setSearchError(null);
                 }}
-                className="field-input"
-              >
-                {TIME_SLOT_OPTIONS.map((slot) => (
-                  <option key={slot} value={slot}>
-                    {slot}
-                  </option>
-                ))}
-              </select>
-            </label>
+                selectClassName="field-input"
+                value={returnTime}
+              />
+            </div>
           </motion.div>
 
           <motion.button

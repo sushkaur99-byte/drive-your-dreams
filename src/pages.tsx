@@ -14,18 +14,21 @@ import {
   Photo,
   SAME_AS_PICKUP_VALUE,
   SectionHeading,
-  TIME_SLOT_OPTIONS,
+  TimeSlotPicker,
   TextLink,
   VehicleCard,
   formatLocalIsoDate,
   isDoorstepLocation,
+  parseTimeToMinutes,
 } from "./components";
 import { useAuth } from "./auth";
 import { EditorialCarousel } from "./EditorialCarousel";
 import { HeroServicesWidget } from "./HeroServicesWidget";
 import {
+  calculateGstBreakdown,
   featuredVehicleSlugs,
   formatINR,
+  GST_RATE_PERCENT,
   services,
   vehicles,
   offers,
@@ -317,7 +320,6 @@ export function HomePage({
     <div className="home-page">
       {/* Hero Section: Deep Navy & Electric Cobalt Cinema Composition */}
       <section className="home-hero">
-        <div aria-hidden="true" className="home-hero-jali" />
         <div aria-hidden="true" className="home-hero-glow" />
         <div className="home-hero-grid">
           <StaggerGroup className="home-hero-content" delayChildren={0} immediate stagger={0.05}>
@@ -512,12 +514,8 @@ export function HomePage({
                 key={service.number}
                 variants={fadeUpVariant(22, 0.52)}
                 whileHover="hover"
-                whileTap={TACTILE_TAP}
               >
-                <Link
-                  className="service-feature-card"
-                  to={`/services#service-${service.number}`}
-                >
+                <article className="service-feature-card">
                   <div className="service-feature-header">
                     <span className="service-feature-num">{service.number}</span>
                     <motion.div
@@ -550,7 +548,7 @@ export function HomePage({
                       src={service.image}
                     />
                   </div>
-                </Link>
+                </article>
               </motion.div>
             ))}
           </motion.div>
@@ -1033,6 +1031,12 @@ export function VehicleDetailsPage({ onOpenBooking: _onOpenBooking }: { onOpenBo
   // Fetch authoritative server-side pricing quote & real-time availability
   useEffect(() => {
     if (!slug || !pickupDate || !returnDate) return;
+    if (parseTimeToMinutes(pickupTime) === null || parseTimeToMinutes(returnTime) === null) {
+      setQuote(null);
+      setQuoteLoading(false);
+      setQuoteError("Please enter your manual pickup and return time to check availability.");
+      return;
+    }
 
     const controller = new AbortController();
     setQuoteLoading(true);
@@ -1099,10 +1103,24 @@ export function VehicleDetailsPage({ onOpenBooking: _onOpenBooking }: { onOpenBo
   const includedKmTotal = displayPricing?.includedKmTotal ?? rentalDays * vehicle.kmPerDay;
   const extraKmRate = displayPricing?.extraKmRate ?? vehicle.extraKm;
   const additionalCharges = displayPricing?.additionalCharges ?? [];
-  const taxRatePercent = displayPricing?.taxRatePercent ?? 0;
-  const taxLabel = displayPricing?.taxLabel ?? "GST";
-  const taxAmount = displayPricing?.taxAmount ?? 0;
-  const totalRentalPayable = displayPricing?.totalRentalPayable ?? baseRental;
+  const additionalChargesTotal =
+    displayPricing?.additionalChargesTotal ??
+    additionalCharges.reduce((sum, c) => sum + c.amount, 0);
+  const fallbackGst = calculateGstBreakdown(baseRental + additionalChargesTotal, GST_RATE_PERCENT);
+  const dailyGst = calculateGstBreakdown(vehicle.dailyPrice, GST_RATE_PERCENT);
+  const taxRatePercent =
+    displayPricing && displayPricing.taxRatePercent > 0
+      ? displayPricing.taxRatePercent
+      : fallbackGst.gstRatePercent;
+  const taxLabel = displayPricing?.taxLabel || "GST";
+  const taxAmount =
+    displayPricing && displayPricing.taxRatePercent > 0
+      ? displayPricing.taxAmount
+      : fallbackGst.gstAmount;
+  const totalRentalPayable =
+    displayPricing && displayPricing.taxRatePercent > 0
+      ? displayPricing.totalRentalPayable
+      : fallbackGst.totalWithGst;
   const depositAmount = displayPricing?.refundableSecurityDeposit.amount ?? vehicle.securityDeposit ?? null;
   const depositNote = displayPricing?.refundableSecurityDeposit.note ?? vehicle.deposit;
 
@@ -1157,6 +1175,21 @@ export function VehicleDetailsPage({ onOpenBooking: _onOpenBooking }: { onOpenBo
       setSubmitError(
         "Please enter a complete drop doorstep address (house/building, street, locality, city, and PIN code)."
       );
+      return;
+    }
+
+    if (returnDate < pickupDate) {
+      setSubmitError("Return date must be on or after the pickup date.");
+      return;
+    }
+    const pMins = parseTimeToMinutes(pickupTime);
+    const rMins = parseTimeToMinutes(returnTime);
+    if (pMins === null || rMins === null) {
+      setSubmitError("Please select valid pickup and return times.");
+      return;
+    }
+    if (returnDate === pickupDate && rMins <= pMins) {
+      setSubmitError("Return time must be later than pickup time for same-day rentals.");
       return;
     }
 
@@ -1325,9 +1358,14 @@ export function VehicleDetailsPage({ onOpenBooking: _onOpenBooking }: { onOpenBo
           <div className="booking-form-card">
             <div className="booking-card-top">
               <span className="badge-navy">RESERVE THIS VEHICLE</span>
-              <div className="booking-card-price">
-                <strong>{formatINR(vehicle.dailyPrice)}</strong>
-                <span> / 24 hours</span>
+              <div className="booking-card-price-stack">
+                <div className="booking-card-price">
+                  <strong>{formatINR(vehicle.dailyPrice)}</strong>
+                  <span> / 24 hours</span>
+                </div>
+                <span className="price-gst-subline price-gst-subline--light">
+                  + {GST_RATE_PERCENT}% GST ({formatINR(dailyGst.gstAmount)}) · {formatINR(dailyGst.totalWithGst)} incl. GST
+                </span>
               </div>
             </div>
 
@@ -1376,13 +1414,39 @@ export function VehicleDetailsPage({ onOpenBooking: _onOpenBooking }: { onOpenBo
                       </div>
                     )}
                     <div className="breakdown-row">
-                      <span>Total Rental Charges:</span>
+                      <span>Base Rental Charges:</span>
+                      <strong>
+                        {formatINR(
+                          bookingSuccess.pricing?.baseRental ??
+                            bookingSuccess.booking?.base_rental ??
+                            baseRental
+                        )}
+                      </strong>
+                    </div>
+                    <div className="breakdown-row">
+                      <span>
+                        {bookingSuccess.pricing?.taxLabel || "GST"} (
+                        {bookingSuccess.pricing?.taxRatePercent ??
+                          bookingSuccess.booking?.tax_rate_percent ??
+                          GST_RATE_PERCENT}
+                        %):
+                      </span>
+                      <strong>
+                        {formatINR(
+                          bookingSuccess.pricing?.taxAmount ??
+                            bookingSuccess.booking?.tax_amount ??
+                            taxAmount
+                        )}
+                      </strong>
+                    </div>
+                    <div className="breakdown-row">
+                      <span>Final Total Including GST:</span>
                       <strong>
                         {formatINR(
                           bookingSuccess.pricing?.totalRentalPayable ??
                             bookingSuccess.booking?.total_rental_payable ??
                             bookingSuccess.booking?.estimated_rental ??
-                            0
+                            totalRentalPayable
                         )}
                       </strong>
                     </div>
@@ -1542,13 +1606,14 @@ export function VehicleDetailsPage({ onOpenBooking: _onOpenBooking }: { onOpenBo
                     </div>
                     <div className="form-field">
                       <label>Pickup Time</label>
-                      <select value={pickupTime} onChange={(e) => setPickupTime(e.target.value)}>
-                        {TIME_SLOT_OPTIONS.map((slot) => (
-                          <option key={slot} value={slot}>
-                            {slot}
-                          </option>
-                        ))}
-                      </select>
+                      <TimeSlotPicker
+                        ariaLabel="Pickup Time"
+                        onChange={(next) => {
+                          setPickupTime(next);
+                          setSubmitError(null);
+                        }}
+                        value={pickupTime}
+                      />
                     </div>
                   </div>
 
@@ -1568,13 +1633,14 @@ export function VehicleDetailsPage({ onOpenBooking: _onOpenBooking }: { onOpenBo
                     </div>
                     <div className="form-field">
                       <label>Return Time</label>
-                      <select value={returnTime} onChange={(e) => setReturnTime(e.target.value)}>
-                        {TIME_SLOT_OPTIONS.map((slot) => (
-                          <option key={slot} value={slot}>
-                            {slot}
-                          </option>
-                        ))}
-                      </select>
+                      <TimeSlotPicker
+                        ariaLabel="Return Time"
+                        onChange={(next) => {
+                          setReturnTime(next);
+                          setSubmitError(null);
+                        }}
+                        value={returnTime}
+                      />
                     </div>
                   </div>
 
@@ -1609,7 +1675,7 @@ export function VehicleDetailsPage({ onOpenBooking: _onOpenBooking }: { onOpenBo
                     </div>
                     <div className="breakdown-row">
                       <span>
-                        Daily Rental ({rentalDays} × {formatINR(vehicle.dailyPrice)}):
+                        Base Rental Charges ({rentalDays} × {formatINR(vehicle.dailyPrice)}):
                       </span>
                       <strong>{formatINR(baseRental)}</strong>
                     </div>
@@ -1629,21 +1695,14 @@ export function VehicleDetailsPage({ onOpenBooking: _onOpenBooking }: { onOpenBo
                         <strong>{formatINR(charge.amount)}</strong>
                       </div>
                     ))}
-                    {taxRatePercent > 0 ? (
-                      <div className="breakdown-row">
-                        <span>
-                          {taxLabel} ({taxRatePercent}%):
-                        </span>
-                        <strong>{formatINR(taxAmount)}</strong>
-                      </div>
-                    ) : (
-                      <div className="breakdown-row">
-                        <span>Applicable Taxes ({taxLabel}):</span>
-                        <span>Included / ₹0</span>
-                      </div>
-                    )}
+                    <div className="breakdown-row">
+                      <span>
+                        {taxLabel} ({taxRatePercent}%):
+                      </span>
+                      <strong>{formatINR(taxAmount)}</strong>
+                    </div>
                     <div className="breakdown-total">
-                      <span>Total Rental Charges:</span>
+                      <span>Final Total Including GST:</span>
                       <motion.strong
                         animate={{ opacity: 1, y: 0 }}
                         initial={{ opacity: 0.45, y: -3 }}
@@ -1892,7 +1951,7 @@ export function AboutPage() {
     <>
       <PageIntro
         accentArtwork={
-          <div className="page-intro-cream-art">
+          <div className="page-intro-cream-art page-intro-cream-art--about">
             <img
               alt="India map with Lucknow travel hub and iconic Indian heritage monuments"
               decoding="async"
