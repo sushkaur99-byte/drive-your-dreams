@@ -1022,8 +1022,6 @@ export const TIME_SLOT_OPTIONS = [
   "08:00 PM",
 ] as const;
 
-export const CUSTOM_TIME_VALUE = "__custom__";
-
 export function isPresetTimeSlot(value: string): boolean {
   return (TIME_SLOT_OPTIONS as readonly string[]).includes(value);
 }
@@ -1084,16 +1082,24 @@ export function TimeSlotPicker({
   selectClassName?: string;
   inputClassName?: string;
 }) {
-  const [customMode, setCustomMode] = useState(() => Boolean(value) && !isPresetTimeSlot(value));
+  const initialIsPreset = isPresetTimeSlot(value);
+  const [preset, setPreset] = useState<string>(() => (initialIsPreset ? value : "10:00 AM"));
+  const [manual24, setManual24] = useState<string>(() =>
+    value && !initialIsPreset ? format12HourTo24Hour(value) : ""
+  );
 
   useEffect(() => {
-    if (value && !isPresetTimeSlot(value)) {
-      setCustomMode(true);
+    if (!value) return;
+    if (isPresetTimeSlot(value)) {
+      setPreset(value);
+      setManual24((curr) => {
+        if (!curr) return "";
+        return format24HourTo12Hour(curr) === value ? curr : "";
+      });
+    } else {
+      setManual24(format12HourTo24Hour(value));
     }
   }, [value]);
-
-  const selectValue = customMode ? CUSTOM_TIME_VALUE : isPresetTimeSlot(value) ? value : CUSTOM_TIME_VALUE;
-  const timeInputValue = format12HourTo24Hour(value || "10:00 AM");
 
   return (
     <div className="custom-time-picker">
@@ -1101,41 +1107,40 @@ export function TimeSlotPicker({
         aria-label={ariaLabel}
         className={selectClassName}
         onChange={(e) => {
-          const next = e.target.value;
-          if (next === CUSTOM_TIME_VALUE) {
-            setCustomMode(true);
-            if (!parseTimeToMinutes(value)) {
-              onChange("10:00 AM");
-            }
-          } else {
-            setCustomMode(false);
-            onChange(next);
-          }
+          const nextPreset = e.target.value;
+          setPreset(nextPreset);
+          setManual24("");
+          onChange(nextPreset);
         }}
-        value={selectValue}
+        value={preset}
       >
         {TIME_SLOT_OPTIONS.map((slot) => (
           <option key={slot} value={slot}>
             {slot}
           </option>
         ))}
-        <option value={CUSTOM_TIME_VALUE}>Custom Time</option>
       </select>
-      {customMode && (
+      <div className="manual-time-wrap">
+        <span className="manual-time-hint">Or manual time</span>
         <input
-          aria-label={`${ariaLabel} custom time`}
+          aria-label={`${ariaLabel} manual time`}
           className={inputClassName ? `${inputClassName} custom-time-input` : "custom-time-input"}
           onChange={(e) => {
-            const formatted = format24HourTo12Hour(e.target.value);
+            const raw = e.target.value;
+            setManual24(raw);
+            if (!raw) {
+              onChange(preset);
+              return;
+            }
+            const formatted = format24HourTo12Hour(raw);
             if (formatted) {
               onChange(formatted);
             }
           }}
-          required
           type="time"
-          value={timeInputValue}
+          value={manual24}
         />
-      )}
+      </div>
     </div>
   );
 }
