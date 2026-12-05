@@ -13411,6 +13411,17 @@ body,
     border-radius: 0.6rem;
   }
 
+  .service-feature-card .service-feature-media:has(img[src*="corporate-rentals-tile"]) {
+    aspect-ratio: 16 / 9;
+    max-height: none;
+    background: #FAF6F0;
+  }
+
+  .service-feature-card .service-feature-media img[src*="corporate-rentals-tile"] {
+    object-fit: contain;
+    object-position: center top;
+  }
+
   /* Compact, elegant mobile /fleet VehicleCard layout (<= 767px only) */
   .vehicle-grid {
     grid-template-columns: minmax(0, 1fr);
