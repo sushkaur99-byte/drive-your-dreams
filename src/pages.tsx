@@ -560,12 +560,6 @@ export function HomePage({
                   <div className="service-feature-body">
                     <h3 className="service-feature-title-sr">{service.label}</h3>
                     <p>{service.desc}</p>
-                    <span className="service-feature-link">
-                      Learn more{" "}
-                      <span style={{ display: "inline-flex" }}>
-                        <ArrowRight size={14} />
-                      </span>
-                    </span>
                   </div>
                   <div className="service-feature-media">
                     <img
@@ -819,6 +813,7 @@ export function FleetPage() {
   return (
     <>
       <PageIntro
+        className="page-intro--matched-hero"
         eyebrow="The Fleet Collection"
         title={
           <>
@@ -2059,6 +2054,7 @@ export function ContactPage() {
   return (
     <>
       <PageIntro
+        className="page-intro--matched-hero"
         eyebrow="Reach Us in Lucknow"
         title={
           <>
@@ -2086,7 +2082,7 @@ export function ContactPage() {
             </div>
             <div className="contact-item">
               <span className="eyebrow">Email</span>
-              <a href="mailto:hello@driveyourdreams.in">hello@driveyourdreams.in</a>
+              <a href="mailto:driveyourdreams.official@gmail.com">driveyourdreams.official@gmail.com</a>
             </div>
             <motion.a
               className="button button--navy mt-3"

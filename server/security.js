@@ -185,7 +185,13 @@ export function buildPostgresSslConfig(env = process.env) {
  */
 export function buildHelmetCspDirectives(env = process.env) {
   const isProd = String(env?.NODE_ENV || "").trim().toLowerCase() === "production";
-  const imgSrc = ["'self'", "data:", "blob:"];
+  const imgSrc = [
+    "'self'",
+    "data:",
+    "blob:",
+    "https://tile.openstreetmap.org",
+    "https://*.tile.openstreetmap.org",
+  ];
   const rawSupaUrl = String(env?.SUPABASE_URL || "").trim();
   if (rawSupaUrl) {
     try {

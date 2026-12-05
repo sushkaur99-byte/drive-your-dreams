@@ -374,12 +374,12 @@ export function evaluateBookingHandoverKycEligibility({
     }
   } else {
     const dlExp = normalizeIsoDate(kycProfile.dl_expiry_date);
-    if (!dlExp || dlExp < returnDateIso) {
+    if (dlExp && dlExp < returnDateIso) {
       return {
         allowed: false,
         code: "KYC_REQUIRED_FOR_HANDOVER",
         reasonCode: "dl_expired_or_missing",
-        error: "Vehicle handover blocked: customer driving licence expiry date is missing or expires before the booking return date.",
+        error: "Vehicle handover blocked: customer driving licence expires before the booking return date.",
       };
     }
   }

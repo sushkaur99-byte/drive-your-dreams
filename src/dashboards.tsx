@@ -30,6 +30,7 @@ import {
   X,
 } from "lucide-react";
 import { type Vehicle } from "./data";
+import { CustomerLiveTrackingCard } from "./LiveTracking";
 import {
   AnimatedCounter,
   LUXURY_EASE,
@@ -882,6 +883,8 @@ export function CustomerDashboard({
           </motion.a>
         </div>
       </header>
+
+      <CustomerLiveTrackingCard />
 
       <AnimatePresence initial={false} mode="wait">
         {/* Tab 1: Dashboard Overview */}
