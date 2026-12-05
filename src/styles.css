@@ -13406,19 +13406,14 @@ body,
   }
 
   .service-feature-card .service-feature-media {
-    aspect-ratio: 2 / 1;
-    max-height: 132px;
-    border-radius: 0.6rem;
-  }
-
-  .service-feature-card .service-feature-media:has(img[src*="corporate-rentals-tile"]) {
     aspect-ratio: 16 / 9;
     max-height: none;
+    border-radius: 0.6rem;
     background: #FAF6F0;
   }
 
-  .service-feature-card .service-feature-media img[src*="corporate-rentals-tile"] {
-    object-fit: contain;
+  .service-feature-card .service-feature-media img {
+    object-fit: cover;
     object-position: center top;
   }
 
