@@ -819,7 +819,7 @@ export function FleetPage() {
   return (
     <>
       <PageIntro
-        className="page-intro--offers-heading"
+        className="page-intro--matched-hero"
         eyebrow="The Fleet Collection"
         title={
           <>
@@ -2060,7 +2060,7 @@ export function ContactPage() {
   return (
     <>
       <PageIntro
-        className="page-intro--offers-heading"
+        className="page-intro--matched-hero"
         eyebrow="Reach Us in Lucknow"
         title={
           <>
