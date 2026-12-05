@@ -110,13 +110,13 @@ export async function startTrackingSessionForBooking(pool, { bookingId, customer
      )
      VALUES (
        $1, $2, 'active', 'pending', NOW(), NULL,
-       $3, NOW() + ($3 || ' days')::interval, NOW()
+       $3::int, NOW() + ($3::int * INTERVAL '1 day'), NOW()
      )
      ON CONFLICT (booking_id) DO UPDATE SET
        customer_id = COALESCE(EXCLUDED.customer_id, public.ride_tracking_sessions.customer_id),
        status = 'active',
        ended_at = NULL,
-       expires_at = NOW() + ($3 || ' days')::interval,
+       expires_at = NOW() + ($3::int * INTERVAL '1 day'),
        updated_at = NOW()
      RETURNING *`,
     [bookingId, customerId, LOCATION_RETENTION_DAYS]

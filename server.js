@@ -5910,7 +5910,7 @@ app.post("/api/customer/tracking/:bookingId/ping", noStoreMiddleware, requireCus
       `INSERT INTO public.ride_location_pings (
          session_id, booking_id, latitude, longitude, accuracy_m, speed_mps, heading, recorded_at, expires_at
        )
-       VALUES ($1, $2, $3, $4, $5, $6, $7, NOW(), NOW() + ($8 || ' days')::interval)`,
+       VALUES ($1, $2, $3, $4, $5, $6, $7, NOW(), NOW() + ($8::int * INTERVAL '1 day'))`,
       [
         session.id,
         booking.id,
