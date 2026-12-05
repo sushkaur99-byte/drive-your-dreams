@@ -5731,8 +5731,8 @@ app.get("/api/customer/tracking/active", noStoreMiddleware, requireCustomerPorta
               TO_CHAR(b.return_date, 'YYYY-MM-DD') AS return_date,
               b.pickup_time, b.return_time, b.customer_id
        FROM bookings b
-       WHERE b.status = 'active'
-         AND (b.customer_id = $1 OR LOWER(b.customer_email) = LOWER($2))
+       WHERE LOWER(TRIM(b.status)) = 'active'
+         AND (b.customer_id = $1 OR LOWER(TRIM(b.customer_email)) = LOWER(TRIM($2)))
        ORDER BY b.updated_at DESC`,
       [user.id, user.email || ""]
     );
@@ -5808,7 +5808,7 @@ app.post("/api/customer/tracking/:bookingId/consent", noStoreMiddleware, require
     if (!isBookingOwnedByCustomer(booking, user)) {
       return res.status(403).json({ error: "Forbidden. You do not own this booking." });
     }
-    if (booking.status !== "active") {
+    if (String(booking.status || "").trim().toLowerCase() !== "active") {
       return res.status(409).json({
         error: "Location tracking is only available while your ride is officially active.",
         code: "TRACKING_INACTIVE",
@@ -5866,7 +5866,7 @@ app.post("/api/customer/tracking/:bookingId/ping", noStoreMiddleware, requireCus
     if (!isBookingOwnedByCustomer(booking, user)) {
       return res.status(403).json({ error: "Forbidden. You do not own this booking." });
     }
-    if (booking.status !== "active") {
+    if (String(booking.status || "").trim().toLowerCase() !== "active") {
       await stopTrackingSessionForBooking(pool, { bookingId: booking.id }).catch(() => {});
       return res.status(409).json({
         error: "Ride is no longer active. Location tracking has been stopped.",
@@ -5977,7 +5977,7 @@ app.get("/api/admin/tracking/active", noStoreMiddleware, requireAdmin, async (re
               s.last_heading, s.last_ping_at, s.retention_days
        FROM bookings b
        LEFT JOIN public.ride_tracking_sessions s ON s.booking_id = b.id
-       WHERE b.status = 'active'
+       WHERE LOWER(TRIM(b.status)) = 'active'
        ORDER BY s.last_ping_at DESC NULLS LAST, b.updated_at DESC`
     );
 

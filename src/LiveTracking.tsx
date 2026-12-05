@@ -109,6 +109,8 @@ function formatRelativeTime(iso: string | null): string {
 
 export function CustomerLiveTrackingCard() {
   const [activeRides, setActiveRides] = useState<CustomerActiveRide[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [retentionDays, setRetentionDays] = useState(30);
   const [consentChecked, setConsentChecked] = useState(false);
   const [sharingBookingId, setSharingBookingId] = useState<string | null>(null);
@@ -136,13 +138,24 @@ export function CustomerLiveTrackingCard() {
     if (reason) setStatusMessage(reason);
   }, []);
 
-  const loadActiveRides = useCallback(async () => {
+  const loadActiveRides = useCallback(async (isInitial = false) => {
+    if (isInitial) setLoading(true);
     try {
-      const res = await fetch("/api/customer/tracking/active", { credentials: "include" });
-      if (!res.ok) return;
+      const res = await fetch("/api/customer/tracking/active", {
+        credentials: "include",
+        cache: "no-store",
+      });
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        setLoadError(
+          errData?.error || `Unable to check active ride tracking status (HTTP ${res.status}).`
+        );
+        return;
+      }
       const data = await res.json();
       const rides: CustomerActiveRide[] = Array.isArray(data.activeRides) ? data.activeRides : [];
       setActiveRides(rides);
+      setLoadError(null);
       if (data.retentionDays) setRetentionDays(Number(data.retentionDays));
 
       // If the currently tracked ride is no longer active, stop GPS immediately
@@ -150,13 +163,15 @@ export function CustomerLiveTrackingCard() {
         stopWatching("Ride completed — live location sharing stopped automatically.");
       }
     } catch {
-      // Transient network errors shouldn't break Customer Portal
+      setLoadError("Unable to reach server to check active ride tracking status.");
+    } finally {
+      if (isInitial) setLoading(false);
     }
   }, [stopWatching]);
 
   useEffect(() => {
-    loadActiveRides();
-    const timer = window.setInterval(loadActiveRides, 20_000);
+    loadActiveRides(true);
+    const timer = window.setInterval(() => loadActiveRides(false), 15_000);
     return () => {
       window.clearInterval(timer);
       stopWatching();
@@ -296,6 +311,42 @@ export function CustomerLiveTrackingCard() {
     );
     watchIdRef.current = watchId;
   };
+
+  if (loading) {
+    return (
+      <div className="tracking-customer-card tracking-customer-card--loading" role="status">
+        <div className="tracking-customer-title">
+          <Radio size={16} />
+          <span style={{ fontSize: "0.86rem", color: "#5C4D3E" }}>
+            Checking active ride live-location status...
+          </span>
+        </div>
+      </div>
+    );
+  }
+
+  if (loadError && activeRides.length === 0) {
+    return (
+      <div className="tracking-customer-card" role="alert">
+        <div className="tracking-customer-head">
+          <div className="tracking-customer-title">
+            <AlertTriangle size={17} />
+            <div>
+              <h4>Live Ride Location Tracking</h4>
+              <p>{loadError}</p>
+            </div>
+          </div>
+          <button
+            className="dash-action-btn"
+            onClick={() => loadActiveRides(true)}
+            type="button"
+          >
+            <RefreshCw size={13} /> Retry
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   if (activeRides.length === 0) {
     return null;
