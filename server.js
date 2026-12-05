@@ -19,6 +19,16 @@ import {
   validateCustomerDetails,
 } from "./server/pricing.js";
 import {
+  LOCATION_RETENTION_DAYS,
+  MIN_PING_INTERVAL_MS,
+  computeTrackingSignalStatus,
+  isBookingOwnedByCustomer,
+  pruneExpiredLocationData,
+  startTrackingSessionForBooking,
+  stopTrackingSessionForBooking,
+  validateLocationPayload,
+} from "./server/tracking.js";
+import {
   SESSION_COOKIE_NAME,
   clearSessionCookie,
   generateResetCode,
@@ -2833,6 +2843,20 @@ app.patch("/api/bookings/:id/status", requireAdmin, async (req, res) => {
            RETURNING *`,
           [current.id, status]
         );
+        if (status === "active") {
+          await startTrackingSessionForBooking(pool, {
+            bookingId: current.id,
+            customerId: current.customer_id || null,
+          }).catch((trackErr) => {
+            console.warn("[Tracking] Failed to open session on active transition:", trackErr.message);
+          });
+        } else if (status === "completed" || status === "cancelled") {
+          await stopTrackingSessionForBooking(pool, {
+            bookingId: current.id,
+          }).catch((trackErr) => {
+            console.warn("[Tracking] Failed to stop session on completion:", trackErr.message);
+          });
+        }
         if (status === "cancelled" && result.rows[0]) {
           await dispatchNotificationSafely(() => notifyBookingCancelled(pool, { booking: result.rows[0] }));
         }
@@ -5688,6 +5712,401 @@ app.patch("/api/admin/kyc/:profileId/review", requireAdmin, async (req, res) => 
   } catch (err) {
     console.error("[PATCH /api/admin/kyc/:profileId/review]", err.message);
     res.status(503).json({ error: "Unable to record KYC review decision right now." });
+  }
+});
+
+// ============================================================================
+// Live Ride Location Tracking APIs (Strict Ride-Lifecycle & RBAC Safeguards)
+// ============================================================================
+
+// GET /api/customer/tracking/active — Customer's active rides eligible for live location sharing
+app.get("/api/customer/tracking/active", noStoreMiddleware, requireCustomerPortalAccess, async (req, res) => {
+  try {
+    if (!pool) return res.json({ activeRides: [], retentionDays: LOCATION_RETENTION_DAYS });
+    const user = req.authUser;
+    const bookingsRes = await pool.query(
+      `SELECT b.id, b.booking_reference, b.vehicle_name, b.vehicle_slug, b.status,
+              b.pickup_location, b.drop_location,
+              TO_CHAR(b.pickup_date, 'YYYY-MM-DD') AS pickup_date,
+              TO_CHAR(b.return_date, 'YYYY-MM-DD') AS return_date,
+              b.pickup_time, b.return_time, b.customer_id
+       FROM bookings b
+       WHERE b.status = 'active'
+         AND (b.customer_id = $1 OR LOWER(b.customer_email) = LOWER($2))
+       ORDER BY b.updated_at DESC`,
+      [user.id, user.email || ""]
+    );
+
+    const activeRides = [];
+    for (const b of bookingsRes.rows) {
+      let sessRes = await pool.query(
+        `SELECT * FROM public.ride_tracking_sessions WHERE booking_id = $1 LIMIT 1`,
+        [b.id]
+      );
+      let session = sessRes.rows[0] || null;
+      if (!session) {
+        session = await startTrackingSessionForBooking(pool, {
+          bookingId: b.id,
+          customerId: b.customer_id || user.id,
+        });
+      }
+      activeRides.push({
+        bookingId: b.id,
+        bookingReference: b.booking_reference,
+        vehicleName: b.vehicle_name,
+        pickupLocation: b.pickup_location,
+        dropLocation: b.drop_location,
+        pickupDate: b.pickup_date,
+        returnDate: b.return_date,
+        pickupTime: b.pickup_time,
+        returnTime: b.return_time,
+        session: session
+          ? {
+              id: session.id,
+              status: session.status,
+              consentStatus: session.consent_status,
+              consentGrantedAt: session.consent_granted_at,
+              startedAt: session.started_at,
+              lastLat: session.last_lat,
+              lastLng: session.last_lng,
+              lastAccuracyM: session.last_accuracy_m,
+              lastPingAt: session.last_ping_at,
+              retentionDays: session.retention_days ?? LOCATION_RETENTION_DAYS,
+              signalStatus: computeTrackingSignalStatus(session),
+            }
+          : null,
+      });
+    }
+
+    return res.json({ activeRides, retentionDays: LOCATION_RETENTION_DAYS });
+  } catch (err) {
+    console.error("[GET /api/customer/tracking/active]", err.message);
+    return res.status(503).json({ error: "Unable to load active ride tracking status." });
+  }
+});
+
+// POST /api/customer/tracking/:bookingId/consent — Record explicit customer GPS consent for an active ride
+app.post("/api/customer/tracking/:bookingId/consent", noStoreMiddleware, requireCustomerPortalAccess, async (req, res) => {
+  try {
+    if (!pool) return res.status(503).json({ error: "Database unavailable." });
+    const user = req.authUser;
+    const { bookingId } = req.params;
+    const consentStatus = String(req.body?.consentStatus || "").trim().toLowerCase();
+    if (!["granted", "denied"].includes(consentStatus)) {
+      return res.status(400).json({ error: "consentStatus must be 'granted' or 'denied'." });
+    }
+
+    const bookingRes = await pool.query(
+      `SELECT id, booking_reference, status, customer_id, customer_email
+       FROM bookings
+       WHERE id::text = $1 OR UPPER(booking_reference) = UPPER($1)
+       LIMIT 1`,
+      [bookingId]
+    );
+    const booking = bookingRes.rows[0];
+    if (!booking) return res.status(404).json({ error: "Booking not found." });
+    if (!isBookingOwnedByCustomer(booking, user)) {
+      return res.status(403).json({ error: "Forbidden. You do not own this booking." });
+    }
+    if (booking.status !== "active") {
+      return res.status(409).json({
+        error: "Location tracking is only available while your ride is officially active.",
+        code: "TRACKING_INACTIVE",
+        trackingActive: false,
+      });
+    }
+
+    await startTrackingSessionForBooking(pool, {
+      bookingId: booking.id,
+      customerId: booking.customer_id || user.id,
+    });
+
+    const updated = await pool.query(
+      `UPDATE public.ride_tracking_sessions
+       SET consent_status = $2,
+           consent_granted_at = CASE WHEN $2 = 'granted' THEN COALESCE(consent_granted_at, NOW()) ELSE NULL END,
+           updated_at = NOW()
+       WHERE booking_id = $1 AND status = 'active'
+       RETURNING *`,
+      [booking.id, consentStatus]
+    );
+    const session = updated.rows[0];
+    return res.json({
+      success: true,
+      consentStatus: session?.consent_status || consentStatus,
+      signalStatus: computeTrackingSignalStatus(session),
+    });
+  } catch (err) {
+    console.error("[POST /api/customer/tracking/:bookingId/consent]", err.message);
+    return res.status(503).json({ error: "Unable to record tracking consent right now." });
+  }
+});
+
+// POST /api/customer/tracking/:bookingId/ping — Receive live GPS ping from customer's mobile browser
+app.post("/api/customer/tracking/:bookingId/ping", noStoreMiddleware, requireCustomerPortalAccess, async (req, res) => {
+  try {
+    if (!pool) return res.status(503).json({ error: "Database unavailable." });
+    const user = req.authUser;
+    const { bookingId } = req.params;
+
+    const validated = validateLocationPayload(req.body || {});
+    if (!validated.valid) {
+      return res.status(400).json({ error: validated.error });
+    }
+
+    const bookingRes = await pool.query(
+      `SELECT id, booking_reference, status, customer_id, customer_email
+       FROM bookings
+       WHERE id::text = $1 OR UPPER(booking_reference) = UPPER($1)
+       LIMIT 1`,
+      [bookingId]
+    );
+    const booking = bookingRes.rows[0];
+    if (!booking) return res.status(404).json({ error: "Booking not found." });
+    if (!isBookingOwnedByCustomer(booking, user)) {
+      return res.status(403).json({ error: "Forbidden. You do not own this booking." });
+    }
+    if (booking.status !== "active") {
+      await stopTrackingSessionForBooking(pool, { bookingId: booking.id }).catch(() => {});
+      return res.status(409).json({
+        error: "Ride is no longer active. Location tracking has been stopped.",
+        code: "TRACKING_INACTIVE",
+        trackingActive: false,
+      });
+    }
+
+    const sessRes = await pool.query(
+      `SELECT * FROM public.ride_tracking_sessions WHERE booking_id = $1 LIMIT 1`,
+      [booking.id]
+    );
+    const session = sessRes.rows[0];
+    if (!session || session.status !== "active") {
+      return res.status(409).json({
+        error: "Tracking session is not active for this booking.",
+        code: "TRACKING_INACTIVE",
+        trackingActive: false,
+      });
+    }
+    if (session.consent_status !== "granted") {
+      return res.status(403).json({
+        error: "Explicit customer location consent is required before sending GPS updates.",
+        code: "CONSENT_REQUIRED",
+      });
+    }
+
+    if (session.last_ping_at) {
+      const elapsed = Date.now() - new Date(session.last_ping_at).getTime();
+      if (Number.isFinite(elapsed) && elapsed < MIN_PING_INTERVAL_MS) {
+        return res.json({
+          success: true,
+          throttled: true,
+          trackingActive: true,
+          lastPingAt: session.last_ping_at,
+        });
+      }
+    }
+
+    await pool.query(
+      `INSERT INTO public.ride_location_pings (
+         session_id, booking_id, latitude, longitude, accuracy_m, speed_mps, heading, recorded_at, expires_at
+       )
+       VALUES ($1, $2, $3, $4, $5, $6, $7, NOW(), NOW() + ($8 || ' days')::interval)`,
+      [
+        session.id,
+        booking.id,
+        validated.latitude,
+        validated.longitude,
+        validated.accuracy_m,
+        validated.speed_mps,
+        validated.heading,
+        LOCATION_RETENTION_DAYS,
+      ]
+    );
+
+    const updRes = await pool.query(
+      `UPDATE public.ride_tracking_sessions
+       SET last_lat = $2,
+           last_lng = $3,
+           last_accuracy_m = $4,
+           last_speed_mps = $5,
+           last_heading = $6,
+           last_ping_at = NOW(),
+           updated_at = NOW()
+       WHERE id = $1
+       RETURNING *`,
+      [
+        session.id,
+        validated.latitude,
+        validated.longitude,
+        validated.accuracy_m,
+        validated.speed_mps,
+        validated.heading,
+      ]
+    );
+
+    return res.json({
+      success: true,
+      trackingActive: true,
+      lastPingAt: updRes.rows[0]?.last_ping_at || new Date().toISOString(),
+      signalStatus: computeTrackingSignalStatus(updRes.rows[0]),
+    });
+  } catch (err) {
+    console.error("[POST /api/customer/tracking/:bookingId/ping]", err.message);
+    return res.status(503).json({ error: "Unable to record location update right now." });
+  }
+});
+
+// GET /api/admin/tracking/active — Admin-only view of all currently active tracked rides
+app.get("/api/admin/tracking/active", noStoreMiddleware, requireAdmin, async (req, res) => {
+  try {
+    if (!pool) return res.json({ activeRides: [], retentionDays: LOCATION_RETENTION_DAYS });
+
+    // Opportunistically enforce 30-day ping retention
+    pruneExpiredLocationData(pool).catch(() => {});
+
+    const result = await pool.query(
+      `SELECT b.id AS booking_id, b.booking_reference, b.vehicle_name, b.vehicle_slug,
+              b.customer_name, b.customer_phone, b.customer_email,
+              b.pickup_location, b.drop_location,
+              TO_CHAR(b.pickup_date, 'YYYY-MM-DD') AS pickup_date,
+              TO_CHAR(b.return_date, 'YYYY-MM-DD') AS return_date,
+              b.pickup_time, b.return_time, b.status AS booking_status,
+              s.id AS session_id, s.status AS session_status, s.consent_status,
+              s.consent_granted_at, s.started_at, s.ended_at,
+              s.last_lat, s.last_lng, s.last_accuracy_m, s.last_speed_mps,
+              s.last_heading, s.last_ping_at, s.retention_days
+       FROM bookings b
+       LEFT JOIN public.ride_tracking_sessions s ON s.booking_id = b.id
+       WHERE b.status = 'active'
+       ORDER BY s.last_ping_at DESC NULLS LAST, b.updated_at DESC`
+    );
+
+    const activeRides = result.rows.map((row) => {
+      const sessObj = row.session_id
+        ? {
+            status: row.session_status,
+            consent_status: row.consent_status,
+            last_ping_at: row.last_ping_at,
+          }
+        : { status: "active", consent_status: "pending", last_ping_at: null };
+      return {
+        bookingId: row.booking_id,
+        bookingReference: row.booking_reference,
+        vehicleName: row.vehicle_name,
+        customerName: row.customer_name,
+        customerPhone: row.customer_phone,
+        pickupLocation: row.pickup_location,
+        dropLocation: row.drop_location,
+        pickupDate: row.pickup_date,
+        returnDate: row.return_date,
+        pickupTime: row.pickup_time,
+        returnTime: row.return_time,
+        consentStatus: row.consent_status || "pending",
+        consentGrantedAt: row.consent_granted_at || null,
+        startedAt: row.started_at || null,
+        lastLat: row.last_lat !== null && row.last_lat !== undefined ? Number(row.last_lat) : null,
+        lastLng: row.last_lng !== null && row.last_lng !== undefined ? Number(row.last_lng) : null,
+        lastAccuracyM: row.last_accuracy_m !== null && row.last_accuracy_m !== undefined ? Number(row.last_accuracy_m) : null,
+        lastSpeedMps: row.last_speed_mps !== null && row.last_speed_mps !== undefined ? Number(row.last_speed_mps) : null,
+        lastHeading: row.last_heading !== null && row.last_heading !== undefined ? Number(row.last_heading) : null,
+        lastPingAt: row.last_ping_at || null,
+        retentionDays: row.retention_days ?? LOCATION_RETENTION_DAYS,
+        signalStatus: computeTrackingSignalStatus(sessObj),
+      };
+    });
+
+    return res.json({ activeRides, retentionDays: LOCATION_RETENTION_DAYS });
+  } catch (err) {
+    console.error("[GET /api/admin/tracking/active]", err.message);
+    return res.status(503).json({ error: "Unable to load active live tracking sessions." });
+  }
+});
+
+// GET /api/admin/tracking/:bookingId — Admin-only live position + recent trail for an active ride
+app.get("/api/admin/tracking/:bookingId", noStoreMiddleware, requireAdmin, async (req, res) => {
+  try {
+    if (!pool) return res.status(503).json({ error: "Database unavailable." });
+    const { bookingId } = req.params;
+
+    const bookingRes = await pool.query(
+      `SELECT id, booking_reference, vehicle_name, customer_name, customer_phone, status,
+              pickup_location, drop_location,
+              TO_CHAR(pickup_date, 'YYYY-MM-DD') AS pickup_date,
+              TO_CHAR(return_date, 'YYYY-MM-DD') AS return_date
+       FROM bookings
+       WHERE id::text = $1 OR UPPER(booking_reference) = UPPER($1)
+       LIMIT 1`,
+      [bookingId]
+    );
+    const booking = bookingRes.rows[0];
+    if (!booking) return res.status(404).json({ error: "Booking not found." });
+    if (booking.status !== "active") {
+      return res.status(409).json({
+        error: "Live location access is only permitted while a ride is officially active.",
+        code: "TRACKING_INACTIVE",
+        bookingStatus: booking.status,
+      });
+    }
+
+    const sessRes = await pool.query(
+      `SELECT * FROM public.ride_tracking_sessions WHERE booking_id = $1 LIMIT 1`,
+      [booking.id]
+    );
+    const session = sessRes.rows[0] || null;
+    const pingsRes = session
+      ? await pool.query(
+          `SELECT latitude, longitude, accuracy_m, speed_mps, heading, recorded_at
+           FROM public.ride_location_pings
+           WHERE session_id = $1 AND expires_at >= NOW()
+           ORDER BY recorded_at DESC
+           LIMIT 200`,
+          [session.id]
+        )
+      : { rows: [] };
+
+    const trail = pingsRes.rows.reverse().map((p) => ({
+      lat: Number(p.latitude),
+      lng: Number(p.longitude),
+      accuracyM: p.accuracy_m !== null ? Number(p.accuracy_m) : null,
+      speedMps: p.speed_mps !== null ? Number(p.speed_mps) : null,
+      heading: p.heading !== null ? Number(p.heading) : null,
+      recordedAt: p.recorded_at,
+    }));
+
+    return res.json({
+      booking: {
+        id: booking.id,
+        bookingReference: booking.booking_reference,
+        vehicleName: booking.vehicle_name,
+        customerName: booking.customer_name,
+        customerPhone: booking.customer_phone,
+        pickupLocation: booking.pickup_location,
+        dropLocation: booking.drop_location,
+        pickupDate: booking.pickup_date,
+        returnDate: booking.return_date,
+        status: booking.status,
+      },
+      session: session
+        ? {
+            id: session.id,
+            status: session.status,
+            consentStatus: session.consent_status,
+            consentGrantedAt: session.consent_granted_at,
+            startedAt: session.started_at,
+            lastLat: session.last_lat !== null ? Number(session.last_lat) : null,
+            lastLng: session.last_lng !== null ? Number(session.last_lng) : null,
+            lastAccuracyM: session.last_accuracy_m !== null ? Number(session.last_accuracy_m) : null,
+            lastPingAt: session.last_ping_at,
+            retentionDays: session.retention_days ?? LOCATION_RETENTION_DAYS,
+            signalStatus: computeTrackingSignalStatus(session),
+          }
+        : null,
+      trail,
+      retentionDays: LOCATION_RETENTION_DAYS,
+    });
+  } catch (err) {
+    console.error("[GET /api/admin/tracking/:bookingId]", err.message);
+    return res.status(503).json({ error: "Unable to load ride tracking details." });
   }
 });
 

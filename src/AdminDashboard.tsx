@@ -19,7 +19,9 @@ import {
   ShieldCheck,
   CheckCircle2,
   ExternalLink,
+  Navigation,
 } from "lucide-react";
+import { AdminLiveTrackingPanel } from "./LiveTracking";
 import type { Testimonial, Vehicle } from "./data";
 import {
   AnimatedCounter,
@@ -258,8 +260,9 @@ export function AdminDashboard({ onOpenLogin }: { onOpenLogin?: () => void }) {
   const { user, loading: authLoading, logout } = useAuth();
 
   const [activeTab, setActiveTab] = useState<
-    "dashboard" | "bookings" | "fleet" | "vendors" | "customers" | "kyc" | "payments" | "testimonials" | "settings"
+    "dashboard" | "bookings" | "tracking" | "fleet" | "vendors" | "customers" | "kyc" | "payments" | "testimonials" | "settings"
   >("dashboard");
+  const [trackingFocusBookingId, setTrackingFocusBookingId] = useState<string | null>(null);
 
   const [stats, setStats] = useState<AdminStats>(EMPTY_STATS);
   const [vehicles, setVehicles] = useState<AdminVehicle[]>([]);
@@ -751,6 +754,7 @@ export function AdminDashboard({ onOpenLogin }: { onOpenLogin?: () => void }) {
       navItems={[
         { id: "dashboard", label: "Overview", icon: <LayoutDashboard size={18} /> },
         { id: "bookings", label: `Bookings (${stats.totalBookings})`, icon: <CalendarDays size={18} /> },
+        { id: "tracking", label: "Live Tracking", icon: <Navigation size={18} /> },
         { id: "fleet", label: `Fleet (${vehicles.length})`, icon: <Car size={18} /> },
         {
           id: "vendors",
@@ -796,6 +800,7 @@ export function AdminDashboard({ onOpenLogin }: { onOpenLogin?: () => void }) {
           <h1 className="dash-title">
             {activeTab === "dashboard" && "Fleet Executive Overview"}
             {activeTab === "bookings" && "Dispatch & Booking Management"}
+            {activeTab === "tracking" && "Live Ride Location Tracking"}
             {activeTab === "fleet" && `Fleet Inventory Management (${vehicles.length} Vehicles)`}
             {activeTab === "vendors" && "Vendor Applications & Vehicle Approvals"}
             {activeTab === "customers" && `Registered Customers (${customers.length})`}
@@ -1168,13 +1173,27 @@ export function AdminDashboard({ onOpenLogin }: { onOpenLogin?: () => void }) {
                             })()}
                           </td>
                           <td>
-                            <button
-                              className="dash-action-btn"
-                              onClick={() => setSelectedBooking(b)}
-                              type="button"
-                            >
-                              Payments
-                            </button>
+                            <div style={{ display: "flex", flexWrap: "wrap", gap: "0.35rem" }}>
+                              <button
+                                className="dash-action-btn"
+                                onClick={() => setSelectedBooking(b)}
+                                type="button"
+                              >
+                                Payments
+                              </button>
+                              {b.status === "active" && (
+                                <button
+                                  className="dash-action-btn"
+                                  onClick={() => {
+                                    setTrackingFocusBookingId(b.id);
+                                    setActiveTab("tracking");
+                                  }}
+                                  type="button"
+                                >
+                                  Track Live
+                                </button>
+                              )}
+                            </div>
                           </td>
                         </tr>
                       );
@@ -1188,6 +1207,20 @@ export function AdminDashboard({ onOpenLogin }: { onOpenLogin?: () => void }) {
                 </table>
               </div>
             </div>
+          </motion.div>
+        )}
+
+        {/* TAB 2B: LIVE RIDE LOCATION TRACKING */}
+        {activeTab === "tracking" && (
+          <motion.div
+            animate="animate"
+            className="dash-view-content"
+            exit="exit"
+            initial="initial"
+            key="admin-tracking"
+            variants={tabContentVariants}
+          >
+            <AdminLiveTrackingPanel initialBookingId={trackingFocusBookingId} />
           </motion.div>
         )}
 
