@@ -32,7 +32,31 @@ export function validateLocationPayload(body = {}) {
 }
 
 export function computeTrackingSignalStatus(session, nowMs = Date.now()) {
-  if (!session || session.status !== "active") {
+  if (!session || session.status === "stopped") {
+    return {
+      state: "stopped",
+      label: "Tracking Stopped",
+      detail: "Ride is not active.",
+      ageSeconds: null,
+    };
+  }
+  if (session.status === "pending_handover") {
+    if (session.consent_status === "denied") {
+      return {
+        state: "denied",
+        label: "Permission Denied (Ride Not Started)",
+        detail: "Customer denied GPS permission. Booking remains Confirmed until live location is enabled.",
+        ageSeconds: null,
+      };
+    }
+    return {
+      state: "awaiting_consent",
+      label: "Awaiting Customer GPS to Start Ride",
+      detail: "Handover initiated by Admin. Ride will activate automatically upon first valid GPS fix.",
+      ageSeconds: null,
+    };
+  }
+  if (session.status !== "active") {
     return {
       state: "stopped",
       label: "Tracking Stopped",
@@ -99,6 +123,43 @@ export function computeTrackingSignalStatus(session, nowMs = Date.now()) {
     detail: `Last seen ${mins}m ago · Mobile browsers pause GPS when locked or backgrounded`,
     ageSeconds,
   };
+}
+
+export async function initiateHandoverSessionForBooking(
+  pool,
+  { bookingId, customerId = null, adminId = null }
+) {
+  if (!pool || !bookingId) return null;
+  const result = await pool.query(
+    `INSERT INTO public.ride_tracking_sessions (
+       booking_id, customer_id, status, consent_status, started_at, ended_at,
+       handover_initiated_at, handover_initiated_by,
+       retention_days, expires_at, updated_at
+     )
+     VALUES (
+       $1, $2, 'pending_handover', 'pending', NOW(), NULL,
+       NOW(), $3,
+       $4::int, NOW() + ($4::int * INTERVAL '1 day'), NOW()
+     )
+     ON CONFLICT (booking_id) DO UPDATE SET
+       customer_id = COALESCE(EXCLUDED.customer_id, public.ride_tracking_sessions.customer_id),
+       status = CASE
+         WHEN public.ride_tracking_sessions.status = 'active' THEN 'active'
+         ELSE 'pending_handover'
+       END,
+       consent_status = CASE
+         WHEN public.ride_tracking_sessions.status = 'active' THEN public.ride_tracking_sessions.consent_status
+         ELSE 'pending'
+       END,
+       handover_initiated_at = NOW(),
+       handover_initiated_by = COALESCE($3, public.ride_tracking_sessions.handover_initiated_by),
+       ended_at = NULL,
+       expires_at = NOW() + ($4::int * INTERVAL '1 day'),
+       updated_at = NOW()
+     RETURNING *`,
+    [bookingId, customerId, adminId, LOCATION_RETENTION_DAYS]
+  );
+  return result.rows[0] || null;
 }
 
 export async function startTrackingSessionForBooking(pool, { bookingId, customerId = null }) {

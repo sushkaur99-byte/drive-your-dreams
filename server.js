@@ -22,6 +22,7 @@ import {
   LOCATION_RETENTION_DAYS,
   MIN_PING_INTERVAL_MS,
   computeTrackingSignalStatus,
+  initiateHandoverSessionForBooking,
   isBookingOwnedByCustomer,
   pruneExpiredLocationData,
   startTrackingSessionForBooking,
@@ -2782,56 +2783,14 @@ app.patch("/api/bookings/:id/status", requireAdmin, async (req, res) => {
         }
       }
 
-      // Booking Handover KYC Gate (confirmed -> active requires approved KYC & valid document expiry)
+      // Direct Admin activation (confirmed -> active) is strictly blocked:
+      // Admin must initiate handover and the customer must provide consent + first valid GPS fix.
       if (current.status === "confirmed" && status === "active") {
-        const custRes = current.customer_id
-          ? await pool.query(`SELECT id, kyc_verified FROM customers WHERE id = $1 LIMIT 1`, [current.customer_id])
-          : await pool.query(`SELECT id, kyc_verified FROM customers WHERE LOWER(email) = LOWER($1) LIMIT 1`, [
-              current.customer_email || "",
-            ]);
-        const custRow = custRes.rows[0] || null;
-        const profRes = custRow
-          ? await pool.query(
-              `SELECT id, customer_type, status,
-                      TO_CHAR(dl_expiry_date, 'YYYY-MM-DD') AS dl_expiry_date,
-                      TO_CHAR(passport_expiry_date, 'YYYY-MM-DD') AS passport_expiry_date,
-                      idp_required,
-                      TO_CHAR(idp_expiry_date, 'YYYY-MM-DD') AS idp_expiry_date
-               FROM customer_kyc_profiles
-               WHERE customer_id = $1
-               LIMIT 1`,
-              [custRow.id]
-            )
-          : { rows: [] };
-        const kycProfile = profRes.rows[0] || null;
-
-        const eligibility = evaluateBookingHandoverKycEligibility({
-          bookingStatus: current.status,
-          nextStatus: status,
-          bookingReturnDate: current.return_date,
-          customerKycVerified: Boolean(custRow?.kyc_verified),
-          kycProfile,
+        return res.status(409).json({
+          error:
+            "Direct ride activation is disabled. Click 'Initiate Handover' first — the booking activates automatically once the customer enables live GPS location.",
+          code: "LOCATION_REQUIRED_FOR_ACTIVATION",
         });
-
-        if (!eligibility.allowed) {
-          if (kycProfile?.id) {
-            await writeKycAuditLog(pool, {
-              profileId: kycProfile.id,
-              actorId: req.adminUser.id,
-              actorRole: "admin",
-              action: "handover_blocked",
-              metadata: {
-                booking_reference: current.booking_reference,
-                reason_code: eligibility.reasonCode,
-              },
-            });
-          }
-          return res.status(409).json({
-            error: eligibility.error,
-            code: eligibility.code,
-            reason: eligibility.reasonCode,
-          });
-        }
       }
 
       try {
@@ -2903,32 +2862,38 @@ app.get("/api/bookings", requireAdmin, async (req, res) => {
       const params = [];
       if (statusFilter && statusFilter !== "all") {
         params.push(statusFilter);
-        clauses.push(`status = $${params.length}`);
+        clauses.push(`b.status = $${params.length}`);
       }
       if (search) {
         params.push(`%${search}%`);
         const p = `$${params.length}`;
         clauses.push(
-          `(LOWER(booking_reference) LIKE ${p} OR LOWER(customer_name) LIKE ${p} OR LOWER(customer_email) LIKE ${p} OR LOWER(customer_phone) LIKE ${p} OR LOWER(vehicle_name) LIKE ${p})`
+          `(LOWER(b.booking_reference) LIKE ${p} OR LOWER(b.customer_name) LIKE ${p} OR LOWER(b.customer_email) LIKE ${p} OR LOWER(b.customer_phone) LIKE ${p} OR LOWER(b.vehicle_name) LIKE ${p})`
         );
       }
       const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
       const result = await pool.query(
-        `SELECT id, booking_reference, customer_id, vehicle_id, vehicle_slug,
-                customer_name, customer_email, customer_phone, vehicle_name,
-                pickup_location, drop_location, pickup_address, drop_address,
-                pickup_date, return_date,
-                pickup_time, return_time, pickup_at, return_at,
-                rental_days, included_km, estimated_rental, extra_km_rate,
-                base_rental, additional_charges, tax_rate_percent, tax_amount,
-                total_rental_payable, security_deposit_amount, security_deposit_note,
-                pricing_breakdown, whatsapp_message, status, payment_status,
-                total_paid, total_refunded,
-                GREATEST(0, total_paid - total_refunded)::numeric AS net_paid,
-                CASE WHEN status = 'cancelled' THEN 0 ELSE GREATEST(0, COALESCE(total_rental_payable, estimated_rental) - total_paid + total_refunded) END::numeric AS balance_due,
-                legacy_payment_status, payment_needs_reconciliation,
-                created_at
-         FROM bookings ${whereSql} ORDER BY created_at DESC`,
+        `SELECT b.id, b.booking_reference, b.customer_id, b.vehicle_id, b.vehicle_slug,
+                b.customer_name, b.customer_email, b.customer_phone, b.vehicle_name,
+                b.pickup_location, b.drop_location, b.pickup_address, b.drop_address,
+                b.pickup_date, b.return_date,
+                b.pickup_time, b.return_time, b.pickup_at, b.return_at,
+                b.rental_days, b.included_km, b.estimated_rental, b.extra_km_rate,
+                b.base_rental, b.additional_charges, b.tax_rate_percent, b.tax_amount,
+                b.total_rental_payable, b.security_deposit_amount, b.security_deposit_note,
+                b.pricing_breakdown, b.whatsapp_message, b.status, b.payment_status,
+                b.total_paid, b.total_refunded,
+                GREATEST(0, b.total_paid - b.total_refunded)::numeric AS net_paid,
+                CASE WHEN b.status = 'cancelled' THEN 0 ELSE GREATEST(0, COALESCE(b.total_rental_payable, b.estimated_rental) - b.total_paid + b.total_refunded) END::numeric AS balance_due,
+                b.legacy_payment_status, b.payment_needs_reconciliation,
+                b.created_at,
+                s.status AS tracking_status,
+                s.consent_status AS tracking_consent_status,
+                s.handover_initiated_at
+         FROM bookings b
+         LEFT JOIN public.ride_tracking_sessions s ON s.booking_id = b.id
+         ${whereSql}
+         ORDER BY b.created_at DESC`,
         params
       );
       return res.json({ bookings: result.rows });
@@ -5716,14 +5681,168 @@ app.patch("/api/admin/kyc/:profileId/review", requireAdmin, async (req, res) => 
 });
 
 // ============================================================================
-// Live Ride Location Tracking APIs (Strict Ride-Lifecycle & RBAC Safeguards)
+// Live Ride Location Tracking APIs (Mandatory GPS Handover, Strict RBAC)
 // ============================================================================
 
-// GET /api/customer/tracking/active — Customer's active rides eligible for live location sharing
+async function verifyBookingKycForHandover(runner, booking, { adminActorId = null } = {}) {
+  const custRes = booking.customer_id
+    ? await runner.query(`SELECT id, kyc_verified FROM customers WHERE id = $1 LIMIT 1`, [booking.customer_id])
+    : await runner.query(`SELECT id, kyc_verified FROM customers WHERE LOWER(email) = LOWER($1) LIMIT 1`, [
+        booking.customer_email || "",
+      ]);
+  const custRow = custRes.rows[0] || null;
+  const profRes = custRow
+    ? await runner.query(
+        `SELECT id, customer_type, status,
+                TO_CHAR(dl_expiry_date, 'YYYY-MM-DD') AS dl_expiry_date,
+                TO_CHAR(passport_expiry_date, 'YYYY-MM-DD') AS passport_expiry_date,
+                idp_required,
+                TO_CHAR(idp_expiry_date, 'YYYY-MM-DD') AS idp_expiry_date
+         FROM customer_kyc_profiles
+         WHERE customer_id = $1
+         LIMIT 1`,
+        [custRow.id]
+      )
+    : { rows: [] };
+  const kycProfile = profRes.rows[0] || null;
+
+  const eligibility = evaluateBookingHandoverKycEligibility({
+    bookingStatus: "confirmed",
+    nextStatus: "active",
+    bookingReturnDate: booking.return_date,
+    customerKycVerified: Boolean(custRow?.kyc_verified),
+    kycProfile,
+  });
+
+  if (!eligibility.allowed && kycProfile?.id && adminActorId) {
+    await writeKycAuditLog(runner, {
+      profileId: kycProfile.id,
+      actorId: adminActorId,
+      actorRole: "admin",
+      action: "handover_blocked",
+      metadata: {
+        booking_reference: booking.booking_reference,
+        reason_code: eligibility.reasonCode,
+      },
+    }).catch(() => {});
+  }
+
+  return eligibility;
+}
+
+// POST /api/admin/bookings/:id/initiate-handover — Admin initiates handover (keeps booking Confirmed until customer GPS arrives)
+app.post("/api/admin/bookings/:id/initiate-handover", noStoreMiddleware, requireAdmin, async (req, res) => {
+  try {
+    if (!pool) return res.status(503).json({ error: "Database unavailable." });
+    const { id } = req.params;
+
+    const existing = await pool.query(
+      `SELECT id, booking_reference, status, customer_id, customer_email, vehicle_name,
+              TO_CHAR(return_date, 'YYYY-MM-DD') AS return_date
+       FROM bookings
+       WHERE id::text = $1 OR UPPER(booking_reference) = UPPER($1)
+       LIMIT 1`,
+      [id]
+    );
+    if (existing.rows.length === 0) {
+      return res.status(404).json({ error: "Booking not found." });
+    }
+    const booking = existing.rows[0];
+    if (String(booking.status || "").trim().toLowerCase() === "active") {
+      return res.status(409).json({
+        error: "This booking is already active.",
+        code: "ALREADY_ACTIVE",
+      });
+    }
+    if (String(booking.status || "").trim().toLowerCase() !== "confirmed") {
+      return res.status(400).json({
+        error: `Handover can only be initiated for a confirmed booking (current status: "${booking.status}").`,
+      });
+    }
+
+    const eligibility = await verifyBookingKycForHandover(pool, booking, {
+      adminActorId: req.adminUser.id,
+    });
+    if (!eligibility.allowed) {
+      return res.status(409).json({
+        error: eligibility.error,
+        code: eligibility.code,
+        reason: eligibility.reasonCode,
+      });
+    }
+
+    const session = await initiateHandoverSessionForBooking(pool, {
+      bookingId: booking.id,
+      customerId: booking.customer_id || null,
+      adminId: req.adminUser.id,
+    });
+
+    return res.json({
+      success: true,
+      bookingId: booking.id,
+      bookingReference: booking.booking_reference,
+      bookingStatus: booking.status,
+      session: {
+        id: session.id,
+        status: session.status,
+        consentStatus: session.consent_status,
+        handoverInitiatedAt: session.handover_initiated_at,
+        signalStatus: computeTrackingSignalStatus(session),
+      },
+    });
+  } catch (err) {
+    console.error("[POST /api/admin/bookings/:id/initiate-handover]", err.message);
+    return res.status(503).json({ error: "Unable to initiate vehicle handover right now." });
+  }
+});
+
+// GET /api/customer/tracking/active — Customer's pending handovers (awaiting GPS) + active rides
 app.get("/api/customer/tracking/active", noStoreMiddleware, requireCustomerPortalAccess, async (req, res) => {
   try {
-    if (!pool) return res.json({ activeRides: [], retentionDays: LOCATION_RETENTION_DAYS });
+    if (!pool) return res.json({ pendingHandovers: [], activeRides: [], retentionDays: LOCATION_RETENTION_DAYS });
     const user = req.authUser;
+
+    const pendingRes = await pool.query(
+      `SELECT b.id, b.booking_reference, b.vehicle_name, b.vehicle_slug, b.status,
+              b.pickup_location, b.drop_location,
+              TO_CHAR(b.pickup_date, 'YYYY-MM-DD') AS pickup_date,
+              TO_CHAR(b.return_date, 'YYYY-MM-DD') AS return_date,
+              b.pickup_time, b.return_time, b.customer_id,
+              s.id AS session_id, s.status AS session_status, s.consent_status,
+              s.handover_initiated_at, s.retention_days
+       FROM bookings b
+       INNER JOIN public.ride_tracking_sessions s ON s.booking_id = b.id
+       WHERE LOWER(TRIM(b.status)) = 'confirmed'
+         AND s.status = 'pending_handover'
+         AND (b.customer_id = $1 OR LOWER(TRIM(b.customer_email)) = LOWER(TRIM($2)))
+       ORDER BY s.handover_initiated_at DESC NULLS LAST, b.updated_at DESC`,
+      [user.id, user.email || ""]
+    );
+
+    const pendingHandovers = pendingRes.rows.map((row) => ({
+      bookingId: row.id,
+      bookingReference: row.booking_reference,
+      vehicleName: row.vehicle_name,
+      pickupLocation: row.pickup_location,
+      dropLocation: row.drop_location,
+      pickupDate: row.pickup_date,
+      returnDate: row.return_date,
+      pickupTime: row.pickup_time,
+      returnTime: row.return_time,
+      session: {
+        id: row.session_id,
+        status: row.session_status,
+        consentStatus: row.consent_status,
+        handoverInitiatedAt: row.handover_initiated_at,
+        retentionDays: row.retention_days ?? LOCATION_RETENTION_DAYS,
+        signalStatus: computeTrackingSignalStatus({
+          status: row.session_status,
+          consent_status: row.consent_status,
+          last_ping_at: null,
+        }),
+      },
+    }));
+
     const bookingsRes = await pool.query(
       `SELECT b.id, b.booking_reference, b.vehicle_name, b.vehicle_slug, b.status,
               b.pickup_location, b.drop_location,
@@ -5778,10 +5897,188 @@ app.get("/api/customer/tracking/active", noStoreMiddleware, requireCustomerPorta
       });
     }
 
-    return res.json({ activeRides, retentionDays: LOCATION_RETENTION_DAYS });
+    return res.json({ pendingHandovers, activeRides, retentionDays: LOCATION_RETENTION_DAYS });
   } catch (err) {
     console.error("[GET /api/customer/tracking/active]", err.message);
     return res.status(503).json({ error: "Unable to load active ride tracking status." });
+  }
+});
+
+// POST /api/customer/tracking/:bookingId/activate — Atomic customer GPS-gated ride activation
+app.post("/api/customer/tracking/:bookingId/activate", noStoreMiddleware, requireCustomerPortalAccess, async (req, res) => {
+  if (!pool) return res.status(503).json({ error: "Database unavailable." });
+  const user = req.authUser;
+  const { bookingId } = req.params;
+
+  if (req.body?.consentGranted !== true) {
+    return res.status(400).json({
+      error: "Explicit customer consent is required before enabling live location and starting the ride.",
+      code: "CONSENT_REQUIRED",
+    });
+  }
+
+  const validated = validateLocationPayload(req.body || {});
+  if (!validated.valid) {
+    return res.status(400).json({ error: validated.error, code: "INVALID_LOCATION" });
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+
+    const bookingRes = await client.query(
+      `SELECT id, booking_reference, status, customer_id, customer_email, vehicle_name,
+              TO_CHAR(return_date, 'YYYY-MM-DD') AS return_date
+       FROM bookings
+       WHERE id::text = $1 OR UPPER(booking_reference) = UPPER($1)
+       LIMIT 1
+       FOR UPDATE`,
+      [bookingId]
+    );
+    const booking = bookingRes.rows[0];
+    if (!booking) {
+      await client.query("ROLLBACK");
+      return res.status(404).json({ error: "Booking not found." });
+    }
+    if (!isBookingOwnedByCustomer(booking, user)) {
+      await client.query("ROLLBACK");
+      return res.status(403).json({ error: "Forbidden. You do not own this booking." });
+    }
+
+    const sessRes = await client.query(
+      `SELECT * FROM public.ride_tracking_sessions WHERE booking_id = $1 LIMIT 1 FOR UPDATE`,
+      [booking.id]
+    );
+    const session = sessRes.rows[0] || null;
+
+    const currentStatus = String(booking.status || "").trim().toLowerCase();
+
+    if (currentStatus === "active" && session?.status === "active") {
+      await client.query("COMMIT");
+      return res.json({
+        success: true,
+        alreadyActive: true,
+        bookingId: booking.id,
+        bookingReference: booking.booking_reference,
+        bookingStatus: "active",
+        session: {
+          id: session.id,
+          status: session.status,
+          consentStatus: session.consent_status,
+          lastPingAt: session.last_ping_at,
+          signalStatus: computeTrackingSignalStatus(session),
+        },
+      });
+    }
+
+    if (currentStatus !== "confirmed") {
+      await client.query("ROLLBACK");
+      return res.status(409).json({
+        error: `This booking cannot be started from status "${booking.status}".`,
+        code: "INVALID_BOOKING_STATUS",
+      });
+    }
+
+    if (!session || session.status !== "pending_handover") {
+      await client.query("ROLLBACK");
+      return res.status(409).json({
+        error: "Vehicle handover has not been initiated by Drive Your Dreams yet.",
+        code: "HANDOVER_NOT_INITIATED",
+      });
+    }
+
+    const eligibility = await verifyBookingKycForHandover(client, booking);
+    if (!eligibility.allowed) {
+      await client.query("ROLLBACK");
+      return res.status(409).json({
+        error: eligibility.error,
+        code: eligibility.code,
+        reason: eligibility.reasonCode,
+      });
+    }
+
+    await client.query(
+      `UPDATE bookings
+       SET status = 'active',
+           updated_at = NOW()
+       WHERE id = $1`,
+      [booking.id]
+    );
+
+    const updSess = await client.query(
+      `UPDATE public.ride_tracking_sessions
+       SET status = 'active',
+           consent_status = 'granted',
+           consent_granted_at = COALESCE(consent_granted_at, NOW()),
+           started_at = NOW(),
+           ended_at = NULL,
+           last_lat = $2,
+           last_lng = $3,
+           last_accuracy_m = $4,
+           last_speed_mps = $5,
+           last_heading = $6,
+           last_ping_at = NOW(),
+           expires_at = NOW() + ($7::int * INTERVAL '1 day'),
+           updated_at = NOW()
+       WHERE id = $1
+       RETURNING *`,
+      [
+        session.id,
+        validated.latitude,
+        validated.longitude,
+        validated.accuracy_m,
+        validated.speed_mps,
+        validated.heading,
+        LOCATION_RETENTION_DAYS,
+      ]
+    );
+
+    await client.query(
+      `INSERT INTO public.ride_location_pings (
+         session_id, booking_id, latitude, longitude, accuracy_m, speed_mps, heading, recorded_at, expires_at
+       )
+       VALUES ($1, $2, $3, $4, $5, $6, $7, NOW(), NOW() + ($8::int * INTERVAL '1 day'))`,
+      [
+        session.id,
+        booking.id,
+        validated.latitude,
+        validated.longitude,
+        validated.accuracy_m,
+        validated.speed_mps,
+        validated.heading,
+        LOCATION_RETENTION_DAYS,
+      ]
+    );
+
+    await client.query("COMMIT");
+
+    const activatedSession = updSess.rows[0];
+    return res.json({
+      success: true,
+      alreadyActive: false,
+      bookingId: booking.id,
+      bookingReference: booking.booking_reference,
+      bookingStatus: "active",
+      session: {
+        id: activatedSession.id,
+        status: activatedSession.status,
+        consentStatus: activatedSession.consent_status,
+        lastPingAt: activatedSession.last_ping_at,
+        signalStatus: computeTrackingSignalStatus(activatedSession),
+      },
+    });
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => {});
+    if (err.code === "23P01") {
+      return res.status(409).json({
+        error: "Cannot activate this booking because another reservation overlaps these dates.",
+        code: "BOOKING_CONFLICT",
+      });
+    }
+    console.error("[POST /api/customer/tracking/:bookingId/activate]", err.message);
+    return res.status(503).json({ error: "Unable to activate ride right now. Please try again." });
+  } finally {
+    client.release();
   }
 });
 
@@ -5808,7 +6105,32 @@ app.post("/api/customer/tracking/:bookingId/consent", noStoreMiddleware, require
     if (!isBookingOwnedByCustomer(booking, user)) {
       return res.status(403).json({ error: "Forbidden. You do not own this booking." });
     }
-    if (String(booking.status || "").trim().toLowerCase() !== "active") {
+    const bStatus = String(booking.status || "").trim().toLowerCase();
+    if (bStatus === "confirmed" && consentStatus === "denied") {
+      const updDenied = await pool.query(
+        `UPDATE public.ride_tracking_sessions
+         SET consent_status = 'denied',
+             consent_granted_at = NULL,
+             updated_at = NOW()
+         WHERE booking_id = $1 AND status = 'pending_handover'
+         RETURNING *`,
+        [booking.id]
+      );
+      if (updDenied.rows.length === 0) {
+        return res.status(409).json({
+          error: "Handover has not been initiated for this booking.",
+          code: "TRACKING_INACTIVE",
+          trackingActive: false,
+        });
+      }
+      return res.json({
+        success: true,
+        consentStatus: "denied",
+        signalStatus: computeTrackingSignalStatus(updDenied.rows[0]),
+      });
+    }
+
+    if (bStatus !== "active") {
       return res.status(409).json({
         error: "Location tracking is only available while your ride is officially active.",
         code: "TRACKING_INACTIVE",
@@ -6015,7 +6337,32 @@ app.get("/api/admin/tracking/active", noStoreMiddleware, requireAdmin, async (re
       };
     });
 
-    return res.json({ activeRides, retentionDays: LOCATION_RETENTION_DAYS });
+    const pendingRes = await pool.query(
+      `SELECT b.id AS booking_id, b.booking_reference, b.vehicle_name,
+              b.customer_name, b.customer_phone, b.status AS booking_status,
+              s.status AS session_status, s.consent_status, s.handover_initiated_at
+       FROM bookings b
+       INNER JOIN public.ride_tracking_sessions s ON s.booking_id = b.id
+       WHERE LOWER(TRIM(b.status)) = 'confirmed' AND s.status = 'pending_handover'
+       ORDER BY s.handover_initiated_at DESC NULLS LAST`
+    );
+
+    const pendingHandovers = pendingRes.rows.map((row) => ({
+      bookingId: row.booking_id,
+      bookingReference: row.booking_reference,
+      vehicleName: row.vehicle_name,
+      customerName: row.customer_name,
+      customerPhone: row.customer_phone,
+      consentStatus: row.consent_status || "pending",
+      handoverInitiatedAt: row.handover_initiated_at || null,
+      signalStatus: computeTrackingSignalStatus({
+        status: row.session_status,
+        consent_status: row.consent_status,
+        last_ping_at: null,
+      }),
+    }));
+
+    return res.json({ activeRides, pendingHandovers, retentionDays: LOCATION_RETENTION_DAYS });
   } catch (err) {
     console.error("[GET /api/admin/tracking/active]", err.message);
     return res.status(503).json({ error: "Unable to load active live tracking sessions." });

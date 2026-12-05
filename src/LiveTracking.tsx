@@ -54,6 +54,37 @@ type CustomerActiveRide = {
   } | null;
 };
 
+type PendingHandoverRide = {
+  bookingId: string;
+  bookingReference: string;
+  vehicleName: string;
+  pickupLocation: string;
+  dropLocation: string;
+  pickupDate: string;
+  returnDate: string;
+  pickupTime: string;
+  returnTime: string;
+  session: {
+    id: string;
+    status: string;
+    consentStatus: "pending" | "granted" | "denied";
+    handoverInitiatedAt: string | null;
+    retentionDays: number;
+    signalStatus: SignalStatus;
+  };
+};
+
+type AdminPendingHandover = {
+  bookingId: string;
+  bookingReference: string;
+  vehicleName: string;
+  customerName: string;
+  customerPhone: string;
+  consentStatus: "pending" | "granted" | "denied";
+  handoverInitiatedAt: string | null;
+  signalStatus: SignalStatus;
+};
+
 type AdminActiveRide = {
   bookingId: string;
   bookingReference: string;
@@ -108,11 +139,14 @@ function formatRelativeTime(iso: string | null): string {
 // ============================================================================
 
 export function CustomerLiveTrackingCard() {
+  const [pendingHandovers, setPendingHandovers] = useState<PendingHandoverRide[]>([]);
   const [activeRides, setActiveRides] = useState<CustomerActiveRide[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [retentionDays, setRetentionDays] = useState(30);
   const [consentChecked, setConsentChecked] = useState(false);
+  const [handoverConsentChecked, setHandoverConsentChecked] = useState(false);
+  const [activatingBookingId, setActivatingBookingId] = useState<string | null>(null);
   const [sharingBookingId, setSharingBookingId] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -153,7 +187,9 @@ export function CustomerLiveTrackingCard() {
         return;
       }
       const data = await res.json();
+      const pending: PendingHandoverRide[] = Array.isArray(data.pendingHandovers) ? data.pendingHandovers : [];
       const rides: CustomerActiveRide[] = Array.isArray(data.activeRides) ? data.activeRides : [];
+      setPendingHandovers(pending);
       setActiveRides(rides);
       setLoadError(null);
       if (data.retentionDays) setRetentionDays(Number(data.retentionDays));
@@ -235,6 +271,128 @@ export function CustomerLiveTrackingCard() {
     return () => document.removeEventListener("visibilitychange", onVisibility);
   }, [sendPositionPing]);
 
+  const beginContinuousWatch = useCallback(
+    async (bookingId: string) => {
+      try {
+        const navWithWake = navigator as Navigator & {
+          wakeLock?: { request: (type: "screen") => Promise<{ release: () => Promise<void> }> };
+        };
+        if (navWithWake.wakeLock) {
+          wakeLockRef.current = await navWithWake.wakeLock.request("screen");
+        }
+      } catch {
+        // Optional enhancement
+      }
+
+      stopWatching();
+      sharingIdRef.current = bookingId;
+      setSharingBookingId(bookingId);
+      setStatusMessage("Sharing live ride location with Drive Your Dreams Admin.");
+
+      const watchId = navigator.geolocation.watchPosition(
+        (pos) => {
+          setStatusMessage("Sharing live ride location with Drive Your Dreams Admin.");
+          sendPositionPing(bookingId, pos);
+        },
+        async (geoErr) => {
+          if (geoErr.code === geoErr.PERMISSION_DENIED) {
+            stopWatching();
+            setErrorMessage(
+              "Location permission was denied. Please allow location access in your browser settings and try again."
+            );
+            await fetch(`/api/customer/tracking/${encodeURIComponent(bookingId)}/consent`, {
+              method: "POST",
+              credentials: "include",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ consentStatus: "denied" }),
+            }).catch(() => {});
+            loadActiveRides(false);
+          } else {
+            setErrorMessage("GPS signal is weak — move to an open area or keep this page open.");
+          }
+        },
+        { enableHighAccuracy: true, maximumAge: 5000, timeout: 15000 }
+      );
+      watchIdRef.current = watchId;
+    },
+    [loadActiveRides, sendPositionPing, stopWatching]
+  );
+
+  // Mandatory Ride-Start Handover Activation: requires consent + first valid GPS fix before booking becomes ACTIVE
+  const handleActivateWithLocation = async (handover: PendingHandoverRide) => {
+    setErrorMessage(null);
+    setStatusMessage(null);
+
+    if (!handoverConsentChecked) {
+      setErrorMessage("Please confirm the consent checkbox before enabling live location to start your ride.");
+      return;
+    }
+    if (typeof navigator === "undefined" || !("geolocation" in navigator)) {
+      setErrorMessage("Your browser does not support GPS location sharing. Your ride cannot start without live location.");
+      return;
+    }
+
+    setActivatingBookingId(handover.bookingId);
+    setStatusMessage("Requesting GPS permission and capturing your initial location...");
+
+    navigator.geolocation.getCurrentPosition(
+      async (pos) => {
+        try {
+          const res = await fetch(`/api/customer/tracking/${encodeURIComponent(handover.bookingId)}/activate`, {
+            method: "POST",
+            credentials: "include",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              consentGranted: true,
+              latitude: pos.coords.latitude,
+              longitude: pos.coords.longitude,
+              accuracy: pos.coords.accuracy,
+              speed: pos.coords.speed,
+              heading: pos.coords.heading,
+            }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            setActivatingBookingId(null);
+            setStatusMessage(null);
+            setErrorMessage(data?.error || "Unable to activate ride. Booking remains Confirmed.");
+            return;
+          }
+          setActivatingBookingId(null);
+          setLastSentAt(data.session?.lastPingAt || new Date().toISOString());
+          setLastAccuracy(Math.round(pos.coords.accuracy));
+          await loadActiveRides(false);
+          await beginContinuousWatch(handover.bookingId);
+        } catch {
+          setActivatingBookingId(null);
+          setStatusMessage(null);
+          setErrorMessage("Network error while activating ride. Booking remains Confirmed — please retry.");
+        }
+      },
+      async (geoErr) => {
+        setActivatingBookingId(null);
+        setStatusMessage(null);
+        if (geoErr.code === geoErr.PERMISSION_DENIED) {
+          setErrorMessage(
+            "Location permission was denied. Your booking remains Confirmed and the ride has NOT started. Please allow GPS access in your browser settings and tap Retry."
+          );
+          await fetch(`/api/customer/tracking/${encodeURIComponent(handover.bookingId)}/consent`, {
+            method: "POST",
+            credentials: "include",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ consentStatus: "denied" }),
+          }).catch(() => {});
+        } else {
+          setErrorMessage(
+            "Unable to obtain a valid GPS fix right now. Your booking remains Confirmed — move to an open area and tap Retry."
+          );
+        }
+        loadActiveRides(false);
+      },
+      { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 }
+    );
+  };
+
   const handleStartSharing = async (ride: CustomerActiveRide) => {
     setErrorMessage(null);
     setStatusMessage(null);
@@ -248,7 +406,6 @@ export function CustomerLiveTrackingCard() {
       return;
     }
 
-    // 1. Record explicit consent on the server
     try {
       const consentRes = await fetch(`/api/customer/tracking/${encodeURIComponent(ride.bookingId)}/consent`, {
         method: "POST",
@@ -259,7 +416,7 @@ export function CustomerLiveTrackingCard() {
       const consentData = await consentRes.json().catch(() => ({}));
       if (!consentRes.ok) {
         setErrorMessage(consentData?.error || "Unable to start location sharing for this ride.");
-        if (consentRes.status === 409) loadActiveRides();
+        if (consentRes.status === 409) loadActiveRides(false);
         return;
       }
     } catch {
@@ -267,49 +424,7 @@ export function CustomerLiveTrackingCard() {
       return;
     }
 
-    // 2. Request Screen Wake Lock if supported (helps keep foreground tab active)
-    try {
-      const navWithWake = navigator as Navigator & {
-        wakeLock?: { request: (type: "screen") => Promise<{ release: () => Promise<void> }> };
-      };
-      if (navWithWake.wakeLock) {
-        wakeLockRef.current = await navWithWake.wakeLock.request("screen");
-      }
-    } catch {
-      // Optional enhancement; ignore if unavailable
-    }
-
-    // 3. Begin high-accuracy geolocation watch
-    stopWatching();
-    sharingIdRef.current = ride.bookingId;
-    setSharingBookingId(ride.bookingId);
-    setStatusMessage("Requesting GPS fix from your device...");
-
-    const watchId = navigator.geolocation.watchPosition(
-      (pos) => {
-        setStatusMessage("Sharing live ride location with Drive Your Dreams Admin.");
-        sendPositionPing(ride.bookingId, pos);
-      },
-      async (geoErr) => {
-        if (geoErr.code === geoErr.PERMISSION_DENIED) {
-          stopWatching();
-          setErrorMessage(
-            "Location permission was denied. Please allow location access in your browser settings and try again."
-          );
-          await fetch(`/api/customer/tracking/${encodeURIComponent(ride.bookingId)}/consent`, {
-            method: "POST",
-            credentials: "include",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ consentStatus: "denied" }),
-          }).catch(() => {});
-          loadActiveRides();
-        } else {
-          setErrorMessage("GPS signal is weak — move to an open area or keep this page open.");
-        }
-      },
-      { enableHighAccuracy: true, maximumAge: 5000, timeout: 15000 }
-    );
-    watchIdRef.current = watchId;
+    await beginContinuousWatch(ride.bookingId);
   };
 
   if (loading) {
@@ -325,7 +440,7 @@ export function CustomerLiveTrackingCard() {
     );
   }
 
-  if (loadError && activeRides.length === 0) {
+  if (loadError && activeRides.length === 0 && pendingHandovers.length === 0) {
     return (
       <div className="tracking-customer-card" role="alert">
         <div className="tracking-customer-head">
@@ -344,6 +459,74 @@ export function CustomerLiveTrackingCard() {
             <RefreshCw size={13} /> Retry
           </button>
         </div>
+      </div>
+    );
+  }
+
+  if (pendingHandovers.length > 0) {
+    const handover = pendingHandovers[0];
+    const isActivating = activatingBookingId === handover.bookingId;
+    return (
+      <div
+        className="tracking-customer-card tracking-customer-card--handover"
+        role="region"
+        aria-label="Mandatory Ride-Start Location Verification"
+      >
+        <div className="tracking-customer-head">
+          <div className="tracking-customer-title">
+            <ShieldCheck size={19} />
+            <div>
+              <h4>Action Required: Enable Live Location to Start Your Ride</h4>
+              <p>
+                Pending Handover: <strong>{handover.vehicleName}</strong> ({handover.bookingReference})
+              </p>
+            </div>
+          </div>
+          <span className="tracking-pill tracking-pill--awaiting_consent">
+            Awaiting GPS Permission
+          </span>
+        </div>
+
+        <p className="tracking-disclosure">
+          Drive Your Dreams has initiated vehicle handover. For vehicle safety and concierge support,{" "}
+          <strong>live GPS location sharing is mandatory before your booking can become Active</strong>. Tracking
+          continues only until your ride is officially completed, and location history is automatically deleted after{" "}
+          {retentionDays} days.
+        </p>
+
+        <label className="tracking-consent-check">
+          <input
+            type="checkbox"
+            checked={handoverConsentChecked}
+            onChange={(e) => {
+              setHandoverConsentChecked(e.target.checked);
+              setErrorMessage(null);
+            }}
+          />
+          <span>
+            I explicitly consent to share my device&apos;s live GPS location with Drive Your Dreams from handover until
+            booking <strong>{handover.bookingReference}</strong> is completed.
+          </span>
+        </label>
+
+        <div className="tracking-customer-actions">
+          <button
+            className="button button--gold"
+            disabled={isActivating}
+            onClick={() => handleActivateWithLocation(handover)}
+            type="button"
+          >
+            <Navigation size={15} />{" "}
+            {isActivating ? "Verifying GPS & Starting Ride..." : "Enable Live Location & Start Ride"}
+          </button>
+        </div>
+
+        {statusMessage && <p className="tracking-status-msg">{statusMessage}</p>}
+        {errorMessage && (
+          <p className="tracking-error-msg" role="alert">
+            {errorMessage}
+          </p>
+        )}
       </div>
     );
   }
@@ -449,6 +632,7 @@ export function AdminLiveTrackingPanel({
   initialBookingId?: string | null;
 }) {
   const [activeRides, setActiveRides] = useState<AdminActiveRide[]>([]);
+  const [pendingHandovers, setPendingHandovers] = useState<AdminPendingHandover[]>([]);
   const [selectedBookingId, setSelectedBookingId] = useState<string | null>(initialBookingId);
   const [trail, setTrail] = useState<TrailPoint[]>([]);
   const [retentionDays, setRetentionDays] = useState(30);
@@ -477,7 +661,9 @@ export function AdminLiveTrackingPanel({
       }
       const data = await res.json();
       const rides: AdminActiveRide[] = Array.isArray(data.activeRides) ? data.activeRides : [];
+      const pending: AdminPendingHandover[] = Array.isArray(data.pendingHandovers) ? data.pendingHandovers : [];
       setActiveRides(rides);
+      setPendingHandovers(pending);
       if (data.retentionDays) setRetentionDays(Number(data.retentionDays));
       setLastRefreshedAt(new Date().toISOString());
       setError(null);
@@ -650,6 +836,42 @@ export function AdminLiveTrackingPanel({
       {error && (
         <div className="tracking-error-msg" role="alert">
           {error}
+        </div>
+      )}
+
+      {pendingHandovers.length > 0 && (
+        <div className="dash-card" style={{ padding: "1rem 1.2rem" }}>
+          <h4 style={{ margin: "0 0 0.55rem", fontSize: "0.95rem" }}>
+            Pending Handovers — Awaiting Customer GPS ({pendingHandovers.length})
+          </h4>
+          <div style={{ display: "flex", flexDirection: "column", gap: "0.5rem" }}>
+            {pendingHandovers.map((p) => (
+              <div
+                key={p.bookingId}
+                style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  flexWrap: "wrap",
+                  gap: "0.5rem",
+                  padding: "0.6rem 0.75rem",
+                  background: "#FAF6F0",
+                  border: "1px solid #E8D9C5",
+                  borderRadius: "0.6rem",
+                }}
+              >
+                <div>
+                  <strong>{p.bookingReference}</strong> · {p.vehicleName} · {p.customerName} ({p.customerPhone})
+                  <div className="text-muted" style={{ fontSize: "0.78rem" }}>
+                    {p.signalStatus.detail}
+                  </div>
+                </div>
+                <span className={`tracking-pill tracking-pill--${p.signalStatus.state}`}>
+                  {p.signalStatus.label}
+                </span>
+              </div>
+            ))}
+          </div>
         </div>
       )}
 

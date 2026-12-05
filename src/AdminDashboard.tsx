@@ -64,6 +64,9 @@ type AdminBooking = {
   balance_due?: number | string | null;
   legacy_payment_status?: string | null;
   payment_needs_reconciliation?: boolean;
+  tracking_status?: string | null;
+  tracking_consent_status?: string | null;
+  handover_initiated_at?: string | null;
   created_at?: string;
 };
 
@@ -207,7 +210,7 @@ const EMPTY_STATS: AdminStats = {
 const ALLOWED_TRANSITIONS: Record<string, string[]> = {
   enquiry: ["pending", "confirmed", "cancelled"],
   pending: ["confirmed", "cancelled"],
-  confirmed: ["active", "completed", "cancelled"],
+  confirmed: ["completed", "cancelled"],
   active: ["completed", "cancelled"],
   completed: [],
   cancelled: [],
@@ -544,6 +547,24 @@ export function AdminDashboard({ onOpenLogin }: { onOpenLogin?: () => void }) {
       return;
     }
     showToast(`Booking ${data.booking?.booking_reference || ""} updated.`);
+    await loadAdminData();
+  }
+
+  async function handleInitiateHandover(id: string) {
+    setNotice(null);
+    const res = await fetch(`/api/admin/bookings/${encodeURIComponent(id)}/initiate-handover`, {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok) {
+      showToast(data?.error || "Unable to initiate vehicle handover.", "error");
+      return;
+    }
+    showToast(
+      `Handover initiated for ${data.bookingReference || "booking"}. Waiting for customer GPS permission to activate the ride.`
+    );
     await loadAdminData();
   }
 
@@ -1173,7 +1194,7 @@ export function AdminDashboard({ onOpenLogin }: { onOpenLogin?: () => void }) {
                             })()}
                           </td>
                           <td>
-                            <div style={{ display: "flex", flexWrap: "wrap", gap: "0.35rem" }}>
+                            <div style={{ display: "flex", flexWrap: "wrap", gap: "0.35rem", alignItems: "center" }}>
                               <button
                                 className="dash-action-btn"
                                 onClick={() => setSelectedBooking(b)}
@@ -1181,6 +1202,28 @@ export function AdminDashboard({ onOpenLogin }: { onOpenLogin?: () => void }) {
                               >
                                 Payments
                               </button>
+                              {b.status === "confirmed" && b.tracking_status !== "pending_handover" && (
+                                <button
+                                  className="dash-action-btn"
+                                  onClick={() => handleInitiateHandover(b.id)}
+                                  type="button"
+                                >
+                                  Initiate Handover
+                                </button>
+                              )}
+                              {b.status === "confirmed" && b.tracking_status === "pending_handover" && (
+                                <button
+                                  className="dash-action-btn"
+                                  onClick={() => {
+                                    setTrackingFocusBookingId(b.id);
+                                    setActiveTab("tracking");
+                                  }}
+                                  title="Handover initiated — waiting for customer to enable live GPS to activate ride"
+                                  type="button"
+                                >
+                                  Awaiting GPS
+                                </button>
+                              )}
                               {b.status === "active" && (
                                 <button
                                   className="dash-action-btn"
