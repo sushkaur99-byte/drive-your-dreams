@@ -13406,15 +13406,26 @@ body,
   }
 
   .service-feature-card .service-feature-media {
-    aspect-ratio: 16 / 9;
+    aspect-ratio: auto;
+    height: auto;
     max-height: none;
+    flex-shrink: 0;
     border-radius: 0.6rem;
-    background: #FAF6F0;
+    background: #F6F0E7;
+    overflow: hidden;
   }
 
   .service-feature-card .service-feature-media img {
-    object-fit: cover;
-    object-position: center top;
+    width: 100%;
+    height: auto;
+    max-height: none;
+    object-fit: contain;
+    object-position: center;
+    transform: none;
+  }
+
+  .service-feature-card:hover .service-feature-media img {
+    transform: none;
   }
 
   /* Compact, elegant mobile /fleet VehicleCard layout (<= 767px only) */
