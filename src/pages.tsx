@@ -2082,7 +2082,7 @@ export function ContactPage() {
             </div>
             <div className="contact-item">
               <span className="eyebrow">Email</span>
-              <a href="mailto:hello@driveyourdreams.in">hello@driveyourdreams.in</a>
+              <a href="mailto:driveyourdreams.official@gmail.com">driveyourdreams.official@gmail.com</a>
             </div>
             <motion.a
               className="button button--navy mt-3"
