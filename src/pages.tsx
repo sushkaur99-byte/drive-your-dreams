@@ -560,12 +560,6 @@ export function HomePage({
                   <div className="service-feature-body">
                     <h3 className="service-feature-title-sr">{service.label}</h3>
                     <p>{service.desc}</p>
-                    <span className="service-feature-link">
-                      Learn more{" "}
-                      <span style={{ display: "inline-flex" }}>
-                        <ArrowRight size={14} />
-                      </span>
-                    </span>
                   </div>
                   <div className="service-feature-media">
                     <img
