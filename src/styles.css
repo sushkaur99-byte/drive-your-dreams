@@ -14222,3 +14222,15 @@ body,
     height: 320px;
   }
 }
+
+/* Mobile GPU paint optimization: remove costly backdrop-filter blur from scrolling cards/badges on mobile */
+@media (max-width: 767px) {
+  .vehicle-card-badge,
+  .vehicle-card-fav,
+  .editorial-image-badge,
+  .booking-panel,
+  .fleet-controls {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}

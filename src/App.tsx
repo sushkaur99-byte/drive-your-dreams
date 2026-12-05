@@ -120,102 +120,97 @@ export default function App() {
     setDialog(null);
   }, [dialog]);
 
+  useEffect(() => {
+    if (!hash) {
+      window.scrollTo({ top: 0, behavior: "instant" });
+    } else {
+      window.requestAnimationFrame(() => scrollToHashTarget(hash));
+    }
+  }, [pathname, hash]);
+
   return (
     <MotionConfig reducedMotion="user">
       <div className={`site-shell ${isDashboardRoute ? "site-shell--dashboard" : ""}`}>
         {!isDashboardRoute && <Header onOpenWorkspace={() => openDialog("login")} />}
         <main id="main-content">
-          <AnimatePresence
-            initial={false}
-            mode="wait"
-            onExitComplete={() => {
-              if (!hash) {
-                window.scrollTo({ top: 0, behavior: "instant" });
-              } else {
-                window.requestAnimationFrame(() => scrollToHashTarget(hash));
-              }
-            }}
+          <motion.div
+            animate={{ opacity: 1 }}
+            className="route-transition-shell"
+            initial={{ opacity: 0.94 }}
+            key={pathname}
+            transition={{ duration: 0.14, ease: FAST_EASE }}
           >
-            <motion.div
-              animate={{ opacity: 1 }}
-              className="route-transition-shell"
-              exit={{ opacity: 0 }}
-              initial={{ opacity: 0.94 }}
-              key={pathname}
-              transition={{ duration: 0.16, ease: FAST_EASE }}
-            >
-              <Routes location={location}>
-                <Route path="/" element={<HomePage onOpenDialog={openDialog} />} />
-                <Route path="/fleet" element={<FleetPage />} />
-                <Route
-                  path="/fleet/:slug"
-                  element={<VehicleDetailsPage onOpenBooking={(vehicle) => openDialog("booking", vehicle)} />}
-                />
-                <Route path="/services" element={<ServicesPage />} />
-                <Route path="/offers" element={<OffersPage onOpenBooking={(vehicle) => openDialog("booking", vehicle)} />} />
-                <Route path="/about" element={<AboutPage />} />
-                <Route path="/contact" element={<ContactPage />} />
+            <Routes location={location}>
+              <Route path="/" element={<HomePage onOpenDialog={openDialog} />} />
+              <Route path="/fleet" element={<FleetPage />} />
+              <Route
+                path="/fleet/:slug"
+                element={<VehicleDetailsPage onOpenBooking={(vehicle) => openDialog("booking", vehicle)} />}
+              />
+              <Route path="/services" element={<ServicesPage />} />
+              <Route path="/offers" element={<OffersPage onOpenBooking={(vehicle) => openDialog("booking", vehicle)} />} />
+              <Route path="/about" element={<AboutPage />} />
+              <Route path="/contact" element={<ContactPage />} />
 
-                {/* Dashboards */}
-                <Route
-                  path="/dashboard"
-                  element={
-                    <Suspense fallback={<PortalSuspenseFallback />}>
-                      <CustomerDashboard
-                        onOpenBooking={() => openDialog("booking")}
-                        onOpenLogin={() => openDialog("login")}
-                      />
-                    </Suspense>
-                  }
-                />
-                <Route
-                  path="/customer/dashboard"
-                  element={
-                    <Suspense fallback={<PortalSuspenseFallback />}>
-                      <CustomerDashboard
-                        onOpenBooking={() => openDialog("booking")}
-                        onOpenLogin={() => openDialog("login")}
-                      />
-                    </Suspense>
-                  }
-                />
-                <Route
-                  path="/admin"
-                  element={
-                    <Suspense fallback={<PortalSuspenseFallback />}>
-                      <AdminDashboard onOpenLogin={() => openDialog("login")} />
-                    </Suspense>
-                  }
-                />
-                <Route
-                  path="/admin/dashboard"
-                  element={
-                    <Suspense fallback={<PortalSuspenseFallback />}>
-                      <AdminDashboard onOpenLogin={() => openDialog("login")} />
-                    </Suspense>
-                  }
-                />
-                <Route
-                  path="/vendor"
-                  element={
-                    <Suspense fallback={<PortalSuspenseFallback />}>
-                      <VendorDashboard onOpenLogin={() => openDialog("login")} />
-                    </Suspense>
-                  }
-                />
-                <Route
-                  path="/vendor/dashboard"
-                  element={
-                    <Suspense fallback={<PortalSuspenseFallback />}>
-                      <VendorDashboard onOpenLogin={() => openDialog("login")} />
-                    </Suspense>
-                  }
-                />
+              {/* Dashboards */}
+              <Route
+                path="/dashboard"
+                element={
+                  <Suspense fallback={<PortalSuspenseFallback />}>
+                    <CustomerDashboard
+                      onOpenBooking={() => openDialog("booking")}
+                      onOpenLogin={() => openDialog("login")}
+                    />
+                  </Suspense>
+                }
+              />
+              <Route
+                path="/customer/dashboard"
+                element={
+                  <Suspense fallback={<PortalSuspenseFallback />}>
+                    <CustomerDashboard
+                      onOpenBooking={() => openDialog("booking")}
+                      onOpenLogin={() => openDialog("login")}
+                    />
+                  </Suspense>
+                }
+              />
+              <Route
+                path="/admin"
+                element={
+                  <Suspense fallback={<PortalSuspenseFallback />}>
+                    <AdminDashboard onOpenLogin={() => openDialog("login")} />
+                  </Suspense>
+                }
+              />
+              <Route
+                path="/admin/dashboard"
+                element={
+                  <Suspense fallback={<PortalSuspenseFallback />}>
+                    <AdminDashboard onOpenLogin={() => openDialog("login")} />
+                  </Suspense>
+                }
+              />
+              <Route
+                path="/vendor"
+                element={
+                  <Suspense fallback={<PortalSuspenseFallback />}>
+                    <VendorDashboard onOpenLogin={() => openDialog("login")} />
+                  </Suspense>
+                }
+              />
+              <Route
+                path="/vendor/dashboard"
+                element={
+                  <Suspense fallback={<PortalSuspenseFallback />}>
+                    <VendorDashboard onOpenLogin={() => openDialog("login")} />
+                  </Suspense>
+                }
+              />
 
-                <Route path="*" element={<NotFoundPage />} />
-              </Routes>
-            </motion.div>
-          </AnimatePresence>
+              <Route path="*" element={<NotFoundPage />} />
+            </Routes>
+          </motion.div>
         </main>
         {!isDashboardRoute && <Footer onOpenPartnership={() => openDialog("partnership")} />}
         <FloatingWhatsApp />

@@ -1797,6 +1797,9 @@ app.post("/api/pricing/quote", async (req, res) => {
 app.get("/api/vehicles", async (req, res) => {
   try {
     const { featured, category, body_type, from, to, pickupTime, returnTime, onlyAvailable } = req.query;
+    if (!from && !to) {
+      res.setHeader("Cache-Control", "public, s-maxage=60, stale-while-revalidate=300");
+    }
     const { vehicles: allVehicles } = await getAllVehiclesFromStore();
 
     let window = null;
@@ -4299,6 +4302,7 @@ app.get("/api/stats", requireAdmin, async (req, res) => {
 
 // GET /api/offers (Returns only verified, currently active promotional offers; never fabricates campaigns)
 app.get("/api/offers", (_req, res) => {
+  res.setHeader("Cache-Control", "public, s-maxage=60, stale-while-revalidate=300");
   const now = new Date();
   const offers = getActivePromotionalOffers([], { now });
   res.json({
@@ -4325,6 +4329,7 @@ app.get("/api/services", (req, res) => {
 
 // GET /api/testimonials
 app.get("/api/testimonials", async (req, res) => {
+  res.setHeader("Cache-Control", "public, s-maxage=60, stale-while-revalidate=300");
   if (pool) {
     try {
       const result = await pool.query(
@@ -5802,22 +5807,40 @@ app.get("/api/customer/tracking/active", noStoreMiddleware, requireCustomerPorta
     if (!pool) return res.json({ pendingHandovers: [], activeRides: [], retentionDays: LOCATION_RETENTION_DAYS });
     const user = req.authUser;
 
-    const pendingRes = await pool.query(
-      `SELECT b.id, b.booking_reference, b.vehicle_name, b.vehicle_slug, b.status,
-              b.pickup_location, b.drop_location,
-              TO_CHAR(b.pickup_date, 'YYYY-MM-DD') AS pickup_date,
-              TO_CHAR(b.return_date, 'YYYY-MM-DD') AS return_date,
-              b.pickup_time, b.return_time, b.customer_id,
-              s.id AS session_id, s.status AS session_status, s.consent_status,
-              s.handover_initiated_at, s.retention_days
-       FROM bookings b
-       INNER JOIN public.ride_tracking_sessions s ON s.booking_id = b.id
-       WHERE LOWER(TRIM(b.status)) = 'confirmed'
-         AND s.status = 'pending_handover'
-         AND (b.customer_id = $1 OR LOWER(TRIM(b.customer_email)) = LOWER(TRIM($2)))
-       ORDER BY s.handover_initiated_at DESC NULLS LAST, b.updated_at DESC`,
-      [user.id, user.email || ""]
-    );
+    const [pendingRes, bookingsRes] = await Promise.all([
+      pool.query(
+        `SELECT b.id, b.booking_reference, b.vehicle_name, b.vehicle_slug, b.status,
+                b.pickup_location, b.drop_location,
+                TO_CHAR(b.pickup_date, 'YYYY-MM-DD') AS pickup_date,
+                TO_CHAR(b.return_date, 'YYYY-MM-DD') AS return_date,
+                b.pickup_time, b.return_time, b.customer_id,
+                s.id AS session_id, s.status AS session_status, s.consent_status,
+                s.handover_initiated_at, s.retention_days
+         FROM bookings b
+         INNER JOIN public.ride_tracking_sessions s ON s.booking_id = b.id
+         WHERE LOWER(TRIM(b.status)) = 'confirmed'
+           AND s.status = 'pending_handover'
+           AND (b.customer_id = $1 OR LOWER(TRIM(b.customer_email)) = LOWER(TRIM($2)))
+         ORDER BY s.handover_initiated_at DESC NULLS LAST, b.updated_at DESC`,
+        [user.id, user.email || ""]
+      ),
+      pool.query(
+        `SELECT b.id, b.booking_reference, b.vehicle_name, b.vehicle_slug, b.status,
+                b.pickup_location, b.drop_location,
+                TO_CHAR(b.pickup_date, 'YYYY-MM-DD') AS pickup_date,
+                TO_CHAR(b.return_date, 'YYYY-MM-DD') AS return_date,
+                b.pickup_time, b.return_time, b.customer_id,
+                s.id AS session_id, s.status AS session_status, s.consent_status,
+                s.consent_granted_at, s.started_at, s.last_lat, s.last_lng,
+                s.last_accuracy_m, s.last_ping_at, s.retention_days
+         FROM bookings b
+         LEFT JOIN public.ride_tracking_sessions s ON s.booking_id = b.id
+         WHERE LOWER(TRIM(b.status)) = 'active'
+           AND (b.customer_id = $1 OR LOWER(TRIM(b.customer_email)) = LOWER(TRIM($2)))
+         ORDER BY b.updated_at DESC`,
+        [user.id, user.email || ""]
+      ),
+    ]);
 
     const pendingHandovers = pendingRes.rows.map((row) => ({
       bookingId: row.id,
@@ -5843,26 +5866,22 @@ app.get("/api/customer/tracking/active", noStoreMiddleware, requireCustomerPorta
       },
     }));
 
-    const bookingsRes = await pool.query(
-      `SELECT b.id, b.booking_reference, b.vehicle_name, b.vehicle_slug, b.status,
-              b.pickup_location, b.drop_location,
-              TO_CHAR(b.pickup_date, 'YYYY-MM-DD') AS pickup_date,
-              TO_CHAR(b.return_date, 'YYYY-MM-DD') AS return_date,
-              b.pickup_time, b.return_time, b.customer_id
-       FROM bookings b
-       WHERE LOWER(TRIM(b.status)) = 'active'
-         AND (b.customer_id = $1 OR LOWER(TRIM(b.customer_email)) = LOWER(TRIM($2)))
-       ORDER BY b.updated_at DESC`,
-      [user.id, user.email || ""]
-    );
-
     const activeRides = [];
     for (const b of bookingsRes.rows) {
-      let sessRes = await pool.query(
-        `SELECT * FROM public.ride_tracking_sessions WHERE booking_id = $1 LIMIT 1`,
-        [b.id]
-      );
-      let session = sessRes.rows[0] || null;
+      let session = b.session_id
+        ? {
+            id: b.session_id,
+            status: b.session_status,
+            consent_status: b.consent_status,
+            consent_granted_at: b.consent_granted_at,
+            started_at: b.started_at,
+            last_lat: b.last_lat,
+            last_lng: b.last_lng,
+            last_accuracy_m: b.last_accuracy_m,
+            last_ping_at: b.last_ping_at,
+            retention_days: b.retention_days,
+          }
+        : null;
       if (!session) {
         session = await startTrackingSessionForBooking(pool, {
           bookingId: b.id,
@@ -6283,25 +6302,36 @@ app.get("/api/admin/tracking/active", noStoreMiddleware, requireAdmin, async (re
   try {
     if (!pool) return res.json({ activeRides: [], retentionDays: LOCATION_RETENTION_DAYS });
 
-    // Opportunistically enforce 30-day ping retention
+    // Opportunistically enforce 30-day ping retention (non-blocking)
     pruneExpiredLocationData(pool).catch(() => {});
 
-    const result = await pool.query(
-      `SELECT b.id AS booking_id, b.booking_reference, b.vehicle_name, b.vehicle_slug,
-              b.customer_name, b.customer_phone, b.customer_email,
-              b.pickup_location, b.drop_location,
-              TO_CHAR(b.pickup_date, 'YYYY-MM-DD') AS pickup_date,
-              TO_CHAR(b.return_date, 'YYYY-MM-DD') AS return_date,
-              b.pickup_time, b.return_time, b.status AS booking_status,
-              s.id AS session_id, s.status AS session_status, s.consent_status,
-              s.consent_granted_at, s.started_at, s.ended_at,
-              s.last_lat, s.last_lng, s.last_accuracy_m, s.last_speed_mps,
-              s.last_heading, s.last_ping_at, s.retention_days
-       FROM bookings b
-       LEFT JOIN public.ride_tracking_sessions s ON s.booking_id = b.id
-       WHERE LOWER(TRIM(b.status)) = 'active'
-       ORDER BY s.last_ping_at DESC NULLS LAST, b.updated_at DESC`
-    );
+    const [result, pendingRes] = await Promise.all([
+      pool.query(
+        `SELECT b.id AS booking_id, b.booking_reference, b.vehicle_name, b.vehicle_slug,
+                b.customer_name, b.customer_phone, b.customer_email,
+                b.pickup_location, b.drop_location,
+                TO_CHAR(b.pickup_date, 'YYYY-MM-DD') AS pickup_date,
+                TO_CHAR(b.return_date, 'YYYY-MM-DD') AS return_date,
+                b.pickup_time, b.return_time, b.status AS booking_status,
+                s.id AS session_id, s.status AS session_status, s.consent_status,
+                s.consent_granted_at, s.started_at, s.ended_at,
+                s.last_lat, s.last_lng, s.last_accuracy_m, s.last_speed_mps,
+                s.last_heading, s.last_ping_at, s.retention_days
+         FROM bookings b
+         LEFT JOIN public.ride_tracking_sessions s ON s.booking_id = b.id
+         WHERE LOWER(TRIM(b.status)) = 'active'
+         ORDER BY s.last_ping_at DESC NULLS LAST, b.updated_at DESC`
+      ),
+      pool.query(
+        `SELECT b.id AS booking_id, b.booking_reference, b.vehicle_name,
+                b.customer_name, b.customer_phone, b.status AS booking_status,
+                s.status AS session_status, s.consent_status, s.handover_initiated_at
+         FROM bookings b
+         INNER JOIN public.ride_tracking_sessions s ON s.booking_id = b.id
+         WHERE LOWER(TRIM(b.status)) = 'confirmed' AND s.status = 'pending_handover'
+         ORDER BY s.handover_initiated_at DESC NULLS LAST`
+      ),
+    ]);
 
     const activeRides = result.rows.map((row) => {
       const sessObj = row.session_id
@@ -6336,16 +6366,6 @@ app.get("/api/admin/tracking/active", noStoreMiddleware, requireAdmin, async (re
         signalStatus: computeTrackingSignalStatus(sessObj),
       };
     });
-
-    const pendingRes = await pool.query(
-      `SELECT b.id AS booking_id, b.booking_reference, b.vehicle_name,
-              b.customer_name, b.customer_phone, b.status AS booking_status,
-              s.status AS session_status, s.consent_status, s.handover_initiated_at
-       FROM bookings b
-       INNER JOIN public.ride_tracking_sessions s ON s.booking_id = b.id
-       WHERE LOWER(TRIM(b.status)) = 'confirmed' AND s.status = 'pending_handover'
-       ORDER BY s.handover_initiated_at DESC NULLS LAST`
-    );
 
     const pendingHandovers = pendingRes.rows.map((row) => ({
       bookingId: row.booking_id,

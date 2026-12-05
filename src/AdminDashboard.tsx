@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { AnimatePresence, motion } from "motion/react";
 import { useAuth } from "./auth";
@@ -21,7 +21,9 @@ import {
   ExternalLink,
   Navigation,
 } from "lucide-react";
-import { AdminLiveTrackingPanel } from "./LiveTracking";
+const AdminLiveTrackingPanel = lazy(() =>
+  import("./AdminLiveTracking").then((m) => ({ default: m.AdminLiveTrackingPanel }))
+);
 import type { Testimonial, Vehicle } from "./data";
 import {
   AnimatedCounter,
@@ -286,6 +288,7 @@ export function AdminDashboard({ onOpenLogin }: { onOpenLogin?: () => void }) {
   });
 
   const [dataLoading, setDataLoading] = useState(false);
+  const [busyActionKey, setBusyActionKey] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ tone: "info" | "error"; text: string } | null>(null);
 
   // Filters
@@ -532,57 +535,141 @@ export function AdminDashboard({ onOpenLogin }: { onOpenLogin?: () => void }) {
     );
   }
 
+  // Targeted refreshes avoid re-fetching all 8 endpoints on single-row button clicks
+  const refreshBookingsAndStats = useCallback(async () => {
+    const [statsRes, bookingsRes] = await Promise.all([
+      fetch("/api/stats", { credentials: "include" }),
+      fetch("/api/bookings", { credentials: "include" }),
+    ]);
+    if (statsRes.ok) {
+      const d = await statsRes.json();
+      if (d) {
+        setStats((prev) => ({
+          ...prev,
+          totalBookings: Number(d.totalBookings ?? prev.totalBookings),
+          pendingBookings: Number(d.pendingBookings ?? prev.pendingBookings),
+          confirmedBookings: Number(d.confirmedBookings ?? prev.confirmedBookings),
+          completedBookings: Number(d.completedBookings ?? prev.completedBookings),
+          cancelledBookings: Number(d.cancelledBookings ?? prev.cancelledBookings),
+          totalRevenue: Number(d.totalRevenue ?? prev.totalRevenue),
+          netPaymentsReceived: Number(d.netPaymentsReceived ?? prev.netPaymentsReceived),
+          outstandingBalance: Number(d.outstandingBalance ?? prev.outstandingBalance),
+        }));
+      }
+    }
+    if (bookingsRes.ok) {
+      const d = await bookingsRes.json();
+      if (Array.isArray(d?.bookings)) setBookings(d.bookings);
+    }
+  }, []);
+
+  const refreshVehiclesAndStats = useCallback(async () => {
+    const [statsRes, vehiclesRes] = await Promise.all([
+      fetch("/api/stats", { credentials: "include" }),
+      fetch("/api/admin/vehicles", { credentials: "include" }),
+    ]);
+    if (statsRes.ok) {
+      const d = await statsRes.json();
+      if (d) {
+        setStats((prev) => ({
+          ...prev,
+          totalVehicles: Number(d.totalVehicles ?? prev.totalVehicles),
+          activeFleet: Number(d.activeFleet ?? prev.activeFleet),
+          availableVehicles: Number(d.availableVehicles ?? prev.availableVehicles),
+          unavailableVehicles: Number(d.unavailableVehicles ?? prev.unavailableVehicles),
+          pendingVehicles: Number(d.pendingVehicles ?? prev.pendingVehicles),
+        }));
+      }
+    }
+    if (vehiclesRes.ok) {
+      const d = await vehiclesRes.json();
+      if (Array.isArray(d?.vehicles)) {
+        setVehicles(
+          d.vehicles.map((v: any) => ({
+            ...v,
+            dailyPrice: Number(v.daily_price ?? v.dailyPrice ?? 0),
+            kmPerDay: Number(v.km_per_day ?? v.kmPerDay ?? 220),
+            extraKm: Number(v.extra_km_rate ?? v.extraKm ?? 20),
+            bodyType: v.body_type ?? v.bodyType,
+            deposit: v.deposit_note ?? "To be discussed manually",
+          }))
+        );
+      }
+    }
+  }, []);
+
   // ── Action Handlers ──
   async function handleBookingUpdate(id: string, payload: { status: string }) {
+    const key = `status:${id}`;
+    if (busyActionKey === key) return;
+    setBusyActionKey(key);
     setNotice(null);
-    const res = await fetch(`/api/bookings/${encodeURIComponent(id)}/status`, {
-      method: "PATCH",
-      credentials: "include",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ status: payload.status }),
-    });
-    const data = await res.json().catch(() => null);
-    if (!res.ok) {
-      showToast(data?.error || "Unable to update booking.", "error");
-      return;
+    try {
+      const res = await fetch(`/api/bookings/${encodeURIComponent(id)}/status`, {
+        method: "PATCH",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status: payload.status }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        showToast(data?.error || "Unable to update booking.", "error");
+        return;
+      }
+      showToast(`Booking ${data.booking?.booking_reference || ""} updated.`);
+      await refreshBookingsAndStats();
+    } finally {
+      setBusyActionKey(null);
     }
-    showToast(`Booking ${data.booking?.booking_reference || ""} updated.`);
-    await loadAdminData();
   }
 
   async function handleInitiateHandover(id: string) {
+    const key = `handover:${id}`;
+    if (busyActionKey === key) return;
+    setBusyActionKey(key);
     setNotice(null);
-    const res = await fetch(`/api/admin/bookings/${encodeURIComponent(id)}/initiate-handover`, {
-      method: "POST",
-      credentials: "include",
-      headers: { "Content-Type": "application/json" },
-    });
-    const data = await res.json().catch(() => null);
-    if (!res.ok) {
-      showToast(data?.error || "Unable to initiate vehicle handover.", "error");
-      return;
+    try {
+      const res = await fetch(`/api/admin/bookings/${encodeURIComponent(id)}/initiate-handover`, {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        showToast(data?.error || "Unable to initiate vehicle handover.", "error");
+        return;
+      }
+      showToast(
+        `Handover initiated for ${data.bookingReference || "booking"}. Waiting for customer GPS permission to activate the ride.`
+      );
+      await refreshBookingsAndStats();
+    } finally {
+      setBusyActionKey(null);
     }
-    showToast(
-      `Handover initiated for ${data.bookingReference || "booking"}. Waiting for customer GPS permission to activate the ride.`
-    );
-    await loadAdminData();
   }
 
   async function handleToggleVehicleField(slug: string, field: "is_available" | "is_published", current: boolean) {
+    const key = `vehicle:${slug}:${field}`;
+    if (busyActionKey === key) return;
+    setBusyActionKey(key);
     setNotice(null);
-    const res = await fetch(`/api/vehicles/${encodeURIComponent(slug)}`, {
-      method: "PUT",
-      credentials: "include",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ [field]: !current }),
-    });
-    const data = await res.json().catch(() => null);
-    if (!res.ok) {
-      showToast(data?.error || "Unable to update vehicle.", "error");
-      return;
+    try {
+      const res = await fetch(`/api/vehicles/${encodeURIComponent(slug)}`, {
+        method: "PUT",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ [field]: !current }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        showToast(data?.error || "Unable to update vehicle.", "error");
+        return;
+      }
+      showToast(`Updated ${data.vehicle?.name || slug}.`);
+      await refreshVehiclesAndStats();
+    } finally {
+      setBusyActionKey(null);
     }
-    showToast(`Updated ${data.vehicle?.name || slug}.`);
-    await loadAdminData();
   }
 
   async function handleDeactivateVehicle(slug: string) {
@@ -1205,10 +1292,11 @@ export function AdminDashboard({ onOpenLogin }: { onOpenLogin?: () => void }) {
                               {b.status === "confirmed" && b.tracking_status !== "pending_handover" && (
                                 <button
                                   className="dash-action-btn"
+                                  disabled={busyActionKey === `handover:${b.id}`}
                                   onClick={() => handleInitiateHandover(b.id)}
                                   type="button"
                                 >
-                                  Initiate Handover
+                                  {busyActionKey === `handover:${b.id}` ? "Initiating..." : "Initiate Handover"}
                                 </button>
                               )}
                               {b.status === "confirmed" && b.tracking_status === "pending_handover" && (
@@ -1263,7 +1351,9 @@ export function AdminDashboard({ onOpenLogin }: { onOpenLogin?: () => void }) {
             key="admin-tracking"
             variants={tabContentVariants}
           >
-            <AdminLiveTrackingPanel initialBookingId={trackingFocusBookingId} />
+            <Suspense fallback={<div className="dash-card"><p className="text-muted">Loading live tracking map...</p></div>}>
+              <AdminLiveTrackingPanel initialBookingId={trackingFocusBookingId} />
+            </Suspense>
           </motion.div>
         )}
 
