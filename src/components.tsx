@@ -420,6 +420,7 @@ export function PageIntro({
   image,
   accentArtwork,
   theme = "dark",
+  className,
 }: {
   eyebrow: string;
   title: ReactNode;
@@ -427,10 +428,11 @@ export function PageIntro({
   image?: string;
   accentArtwork?: ReactNode;
   theme?: "dark" | "cream";
+  className?: string;
 }) {
   return (
     <section
-      className={`page-intro${image ? " page-intro--image" : ""}${accentArtwork ? " page-intro--with-artwork" : ""}${theme === "cream" ? " page-intro--cream" : ""}`}
+      className={`page-intro${image ? " page-intro--image" : ""}${accentArtwork ? " page-intro--with-artwork" : ""}${theme === "cream" ? " page-intro--cream" : ""}${className ? ` ${className}` : ""}`}
     >
       {image && (
         <motion.div
